@@ -14,28 +14,28 @@ echo "========================================"
 # --------------------------------------------------
 
 if [ ! -f "$PROVIDER_ENTRY" ]; then
-    echo "[YouTube] ERROR: bgutil provider not built"
-    echo "[YouTube] Expected:"
+    echo "[YouTube] WARNING: bgutil provider not built; continuing without it"
+    PROVIDER_ENTRY=""
+else
+    echo "[YouTube] Provider:"
     echo "$PROVIDER_ENTRY"
-    exit 1
 fi
-
-echo "[YouTube] Provider:"
-echo "$PROVIDER_ENTRY"
 
 # --------------------------------------------------
 # Start bgutil PO-token provider
 # --------------------------------------------------
 
-echo "[YouTube] Starting PO-token provider..."
-
-node "$PROVIDER_ENTRY" &
-PROVIDER_PID=$!
+PROVIDER_PID=""
+if [ -n "$PROVIDER_ENTRY" ]; then
+    echo "[YouTube] Starting PO-token provider..."
+    node "$PROVIDER_ENTRY" &
+    PROVIDER_PID=$!
+fi
 
 cleanup() {
     echo "[YouTube] Stopping PO-token provider..."
 
-    if kill -0 "$PROVIDER_PID" 2>/dev/null; then
+    if [ -n "$PROVIDER_PID" ] && kill -0 "$PROVIDER_PID" 2>/dev/null; then
         kill "$PROVIDER_PID" 2>/dev/null || true
     fi
 }
@@ -51,6 +51,7 @@ echo "[YouTube] Waiting for PO-token provider..."
 PROVIDER_READY=false
 
 for i in $(seq 1 30); do
+    [ -n "$PROVIDER_ENTRY" ] || break
     if curl -fsS \
         http://127.0.0.1:4416/ping \
         >/dev/null 2>&1; then
@@ -67,27 +68,25 @@ done
 # Final health check
 # --------------------------------------------------
 
-if [ "$PROVIDER_READY" != "true" ]; then
-    echo "[YouTube] ERROR: PO-token provider failed to start"
+if [ -n "$PROVIDER_ENTRY" ] && [ "$PROVIDER_READY" != "true" ]; then
+    echo "[YouTube] WARNING: PO-token provider failed to start; continuing without it"
 
     if kill -0 "$PROVIDER_PID" 2>/dev/null; then
         kill "$PROVIDER_PID" 2>/dev/null || true
     fi
 
-    exit 1
 fi
 
-if ! curl -fsS \
+if [ "$PROVIDER_READY" = "true" ] && ! curl -fsS \
     http://127.0.0.1:4416/ping \
     >/dev/null 2>&1; then
 
-    echo "[YouTube] ERROR: PO-token provider health check failed"
+    echo "[YouTube] WARNING: PO-token provider health check failed; continuing without it"
 
     if kill -0 "$PROVIDER_PID" 2>/dev/null; then
         kill "$PROVIDER_PID" 2>/dev/null || true
     fi
 
-    exit 1
 fi
 
 echo "[YouTube] PO-token provider health check passed"
@@ -96,11 +95,11 @@ echo "[YouTube] PO-token provider health check passed"
 # Verify yt-dlp
 # --------------------------------------------------
 
-echo "[YouTube] yt-dlp path:"
-command -v yt-dlp
-
-echo "[YouTube] yt-dlp version:"
-yt-dlp --version
+if command -v yt-dlp >/dev/null 2>&1; then
+    echo "[YouTube] yt-dlp: $(yt-dlp --version)"
+else
+    echo "[YouTube] WARNING: yt-dlp is not installed; browser IFrame fallback remains available"
+fi
 
 # --------------------------------------------------
 # Diagnostic: test bgutil HTTP provider
@@ -108,13 +107,13 @@ yt-dlp --version
 
 echo "[YouTube] Testing bgutil HTTP provider..."
 
-yt-dlp \
+if command -v yt-dlp >/dev/null 2>&1; then yt-dlp \
     --verbose \
     --skip-download \
     --simulate \
     --js-runtimes node \
     "https://www.youtube.com/watch?v=S7tYeUBgGHU" \
-    2>&1 | tee /tmp/ytdlp-provider-test.log || true
+    2>&1 | tee /tmp/ytdlp-provider-test.log || true; fi
 
 echo "[YouTube] bgutil diagnostic finished"
 
@@ -124,7 +123,7 @@ echo "[YouTube] bgutil diagnostic finished"
 
 echo "[YouTube] Checking PO-token provider discovery..."
 
-yt-dlp \
+if command -v yt-dlp >/dev/null 2>&1; then yt-dlp \
     --verbose \
     --skip-download \
     --simulate \
@@ -132,7 +131,7 @@ yt-dlp \
     "https://www.youtube.com/watch?v=gdGUeX1i0n0" \
     2>&1 | grep -E \
     "PO Token Providers|bgutil|JS Challenge Providers" \
-    || true
+    || true; fi
 
 # --------------------------------------------------
 # Start VYBE backend

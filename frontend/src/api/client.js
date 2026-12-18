@@ -1,6 +1,12 @@
 
-export const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL)
+function getApiBaseUrl() {
+  const configured = import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_API_URL || '';
+  // API helpers append /api themselves. Accept either a service origin or an
+  // accidentally supplied origin/api without producing /api/api URLs.
+  return String(configured).trim().replace(/\/+$/, '').replace(/\/api$/, '');
+}
+
+export const API_BASE_URL = getApiBaseUrl();
 
 const DEFAULT_TIMEOUT = 15000;
 

@@ -297,11 +297,13 @@ async function prepareYtDlpCookies(): Promise<{
 
 }> {
 
-  const cookiesFile = process.env.YTDLP_COOKIES_FILE;
+  const cookiesFile = process.env.YTDLP_COOKIES_FILE?.trim();
+  const encodedCookies = process.env.YOUTUBE_COOKIES_BASE64?.trim();
+  const plainCookies = process.env.YOUTUBE_COOKIES?.trim();
 
 
 
-  if (!cookiesFile) {
+  if (!cookiesFile && !encodedCookies && !plainCookies) {
 
     return {
 
@@ -325,7 +327,13 @@ async function prepareYtDlpCookies(): Promise<{
 
 
 
-  await fs.copyFile(cookiesFile, tempCookiesFile);
+  if (encodedCookies) {
+    await fs.writeFile(tempCookiesFile, Buffer.from(encodedCookies, 'base64'));
+  } else if (plainCookies) {
+    await fs.writeFile(tempCookiesFile, plainCookies, 'utf8');
+  } else if (cookiesFile) {
+    await fs.copyFile(cookiesFile, tempCookiesFile);
+  }
 
 
 
@@ -602,6 +610,7 @@ function sleep(ms: number): Promise<void> {
 
 
 let ytClient: Innertube | null = null;
+let ytDlpAvailable: boolean | null = null;
 
 
 
@@ -881,15 +890,7 @@ function youtubeWatchUrl(
 
 
 
-function youtubeThumbnail(
 
-  videoId: string,
-
-): string {
-
-  return `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
-
-}
 
 
 
@@ -1117,72 +1118,70 @@ function normalizeDuration(
 
 
 
-function getThumbnailFromSearchItem(
 
-  item: any,
+function selectBestYoutubeThumbnail(...sources: any[]): string {
+  const candidates: Array<{
+    url: string;
+    width: number;
+    height: number;
+  }> = [];
 
-  videoId: string,
+  const visited = new Set<any>();
 
-): string {
-
-  /*
-
-   * youtubei.js thumbnail object
-
-   */
-
-  const thumbnails =
-
-    item?.thumbnails ||
-
-    item?.thumbnail?.thumbnails ||
-
-    item?.thumbnail;
-
-
-
-  if (Array.isArray(thumbnails)) {
-
-    const preferred =
-
-      thumbnails.find(
-
-        (thumbnail: any) =>
-
-          thumbnail?.width >= 300,
-
-      ) ||
-
-      thumbnails[0];
-
-
-
-    if (preferred?.url) {
-
-      return String(preferred.url);
-
+  function collect(value: any): void {
+    if (!value || typeof value !== 'object' || visited.has(value)) {
+      return;
     }
 
+    visited.add(value);
+
+    if (Array.isArray(value)) {
+      value.forEach(collect);
+      return;
+    }
+
+    if (typeof value.url === 'string') {
+      const url = value.url.trim();
+
+      try {
+        const parsed = new URL(url);
+
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          candidates.push({
+            url,
+            width: Number(value.width) || 0,
+            height: Number(value.height) || 0,
+          });
+        }
+      } catch {
+        // Ignore malformed URLs.
+      }
+    }
+
+    collect(value.thumbnails);
+    collect(value.thumbnail);
   }
 
+  sources.forEach(collect);
 
+  candidates.sort((a, b) => {
+    const areaA = a.width * a.height;
+    const areaB = b.width * b.height;
+    return areaB - areaA || b.width - a.width;
+  });
 
-  if (
+  return candidates[0]?.url || '';
+}
 
-    typeof thumbnails === 'object' &&
-
-    thumbnails?.url
-
-  ) {
-
-    return String(thumbnails.url);
-
-  }
-
-
-
-  return youtubeThumbnail(videoId);
-
+function getThumbnailFromSearchItem(
+  item: any,
+  _videoId: string,
+): string {
+  return selectBestYoutubeThumbnail(
+    item?.thumbnails,
+    item?.thumbnail,
+    item?.video?.thumbnails,
+  );
 }
 
 
@@ -1517,27 +1516,28 @@ async function tryYoutubeiStream(
 
   try {
 
-    const yt =
+    const yt = await getYoutubeClient();
+    const clients = (process.env.YOUTUBE_PLAYER_CLIENT || 'IOS,ANDROID_VR,VISIONOS,WEB_EMBEDDED,TV_EMBEDDED,MWEB,WEB')
+      .split(',')
+      .map((client) => client.trim())
+      .filter(Boolean);
+    let info: any = null;
 
-      await getYoutubeClient();
-
-
-
-    const info =
-
-      await yt.getBasicInfo(
-
-        videoId,
-
-      );
-
-
-
-    if (!info?.streaming_data) {
-
-      return null;
-
+    for (const client of clients) {
+      try {
+        // Different YouTube clients expose different usable formats. The
+        // library safely ignores the option on versions that do not support it.
+        const candidate = await (yt as any).getBasicInfo(videoId, { client });
+        if (candidate?.streaming_data) {
+          info = candidate;
+          break;
+        }
+      } catch (error: any) {
+        console.warn(`[YouTube] ${client} player lookup failed:`, error?.message);
+      }
     }
+
+    if (!info) return null;
 
 
 
@@ -1833,6 +1833,8 @@ async function tryYoutubeiStream(
 
 async function checkYtDlp(): Promise<boolean> {
 
+  if (ytDlpAvailable !== null) return ytDlpAvailable;
+
   const command = getYtDlpCommand();
 
 
@@ -1881,7 +1883,8 @@ async function checkYtDlp(): Promise<boolean> {
 
 
 
-    return true;
+    ytDlpAvailable = true;
+    return ytDlpAvailable;
 
   } catch (error: any) {
 
@@ -1905,7 +1908,8 @@ async function checkYtDlp(): Promise<boolean> {
 
 
 
-    return false;
+    ytDlpAvailable = false;
+    return ytDlpAvailable;
 
   }
 
@@ -2121,6 +2125,64 @@ async function resolveWithYtDlp(
 
 
 
+export class YoutubeAvailabilityError extends Error {
+  constructor(
+    message: string,
+    public readonly statusCode: 403 | 404,
+  ) {
+    super(message);
+    this.name = 'YoutubeAvailabilityError';
+  }
+}
+
+export class YouTubeStreamError extends Error {
+  constructor(
+    public readonly code: 'YOUTUBE_BOT_CHECK' | 'YOUTUBE_INVALID_UPSTREAM',
+    public readonly statusCode: 422 | 502,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'YouTubeStreamError';
+  }
+}
+
+function classifyYoutubeAvailabilityError(
+  error: unknown,
+): YoutubeAvailabilityError | null {
+  const message =
+    error instanceof Error
+      ? error.message
+      : String(error ?? '');
+
+  if (/private video|video is private|private video/i.test(message)) {
+    return new YoutubeAvailabilityError(
+      'This YouTube video is private.',
+      403,
+    );
+  }
+
+  if (/video unavailable|video has been removed|video not available|video does not exist/i.test(message)) {
+    return new YoutubeAvailabilityError(
+      'This YouTube video is unavailable or has been removed.',
+      404,
+    );
+  }
+
+  return null;
+}
+
+function classifyYoutubeStreamError(error: unknown): YouTubeStreamError | null {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  if (/login_required|sign in to confirm|not a bot|bot check|http error 403|forbidden/i.test(message)) {
+    return new YouTubeStreamError(
+      'YOUTUBE_BOT_CHECK',
+      422,
+      'YouTube blocked this server from resolving the stream. Try browser playback or configure a residential proxy/cookies.',
+    );
+  }
+  return null;
+}
+
 export async function resolveYouTubeAudio(
   videoId: string,
   quality:
@@ -2272,6 +2334,8 @@ export async function resolveYouTubeAudio(
      */
 
     let resolved: YoutubeAudioStream | null = null;
+    let availabilityError: YoutubeAvailabilityError | null = null;
+    let streamError: YouTubeStreamError | null = null;
 
     /*
      * Check whether a YouTube proxy is configured.
@@ -2319,6 +2383,8 @@ export async function resolveYouTubeAudio(
           );
         }
       } catch (error: any) {
+        availabilityError ??= classifyYoutubeAvailabilityError(error);
+        streamError ??= classifyYoutubeStreamError(error);
         console.warn(
           `[YouTube] youtubei.js failed ${cleanId}:`,
           error?.message,
@@ -2364,6 +2430,8 @@ export async function resolveYouTubeAudio(
           `[YouTube] Android + proxy SUCCESS ${cleanId}`,
         );
       } catch (error: any) {
+        availabilityError ??= classifyYoutubeAvailabilityError(error);
+        streamError ??= classifyYoutubeStreamError(error);
         console.warn(
           `[YouTube] Android + proxy failed ${cleanId}:`,
           error?.message,
@@ -2411,6 +2479,8 @@ export async function resolveYouTubeAudio(
           `[YouTube] yt-dlp default SUCCESS ${cleanId}`,
         );
       } catch (error: any) {
+        availabilityError ??= classifyYoutubeAvailabilityError(error);
+        streamError ??= classifyYoutubeStreamError(error);
         console.warn(
           `[YouTube] yt-dlp default failed ${cleanId}:`,
           error?.message,
@@ -2425,6 +2495,14 @@ export async function resolveYouTubeAudio(
      */
 
     if (!resolved?.url) {
+      if (availabilityError) {
+        throw availabilityError;
+      }
+
+      if (streamError) {
+        throw streamError;
+      }
+
       throw new Error(
         `Unable to resolve a playable YouTube stream for ${cleanId}`,
       );
@@ -2504,7 +2582,9 @@ export class YoutubeService {
 
     query: string,
 
-    limit = 12,
+    limit = 20,
+
+    page = 0,
 
   ): Promise<YoutubeSearchResult[]> {
 
@@ -2672,13 +2752,23 @@ export class YoutubeService {
 
 
 
-    const searchResponse =
+    let searchResponse =
 
       await yt.search(
 
         cleanQuery,
 
       );
+
+    // youtubei.js exposes a continuation on search feeds. Walk to the
+    // requested page server-side so the client only receives plain JSON.
+    for (let currentPage = 0; currentPage < page; currentPage++) {
+      if (!(searchResponse as any)?.has_continuation) {
+        return [];
+      }
+
+      searchResponse = await (searchResponse as any).getContinuation();
+    }
 
 
 
@@ -3422,90 +3512,16 @@ async function debugYoutubeConnection(
 
 
 
+
 function getThumbnailFromInfo(
-
   info: any,
-
-  videoId: string,
-
+  _videoId: string,
 ): string {
-
-  const basicInfo =
-
-    info?.basic_info;
-
-
-
-  const thumbnails =
-
-    basicInfo?.thumbnail
-
-      ?.thumbnails ||
-
-    basicInfo?.thumbnail ||
-
-    info?.video_details
-
-      ?.thumbnail
-
-      ?.thumbnails;
-
-
-
-  if (Array.isArray(thumbnails)) {
-
-    const preferred =
-
-      thumbnails.find(
-
-        (thumbnail: any) =>
-
-          thumbnail?.width >= 300,
-
-      ) ||
-
-      thumbnails[0];
-
-
-
-    if (preferred?.url) {
-
-      return String(
-
-        preferred.url,
-
-      );
-
-    }
-
-  }
-
-
-
-  if (
-
-    typeof thumbnails === 'object' &&
-
-    thumbnails?.url
-
-  ) {
-
-    return String(
-
-      thumbnails.url,
-
-    );
-
-  }
-
-
-
-  return youtubeThumbnail(
-
-    videoId,
-
+  return selectBestYoutubeThumbnail(
+    info?.basic_info?.thumbnail,
+    info?.video_details?.thumbnail,
+    info?.thumbnail,
   );
-
 }
 
 
