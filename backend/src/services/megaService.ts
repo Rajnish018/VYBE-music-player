@@ -163,64 +163,174 @@ export class MegaService {
   /**
    * Upload a local file to MEGA.
    */
-  async uploadFile(
-    localPath: string,
-    folderNodeId: string,
-    targetFileName?: string,
-  ): Promise<any> {
-    const storage =
-      await this.ensureConnected();
 
-    const folder =
-      storage.files[folderNodeId];
+async uploadFile(
+  localPath: string,
+  folderNodeId: string,
+  targetFileName?: string,
+): Promise<any> {
+  const storage = await this.ensureConnected();
 
-    if (
-      !folder ||
-      !folder.directory
-    ) {
+  // 1. Validate target folder
+  const folder = storage.files[folderNodeId];
+
+  if (!folder || !folder.directory) {
+    throw new Error(
+      `Target folder with node ID ${folderNodeId} not found in MEGA`,
+    );
+  }
+
+  // 2. Validate local file
+  if (!fs.existsSync(localPath)) {
+    throw new Error(`File does not exist: ${localPath}`);
+  }
+
+  const stats = fs.statSync(localPath);
+
+  if (!stats.isFile() || stats.size === 0) {
+    throw new Error(`Invalid or empty upload file: ${localPath}`);
+  }
+
+  const fileName = targetFileName || path.basename(localPath);
+
+  console.log('[MEGA] Starting upload:', {
+    size: stats.size,
+  });
+
+  // 3. Create file stream
+  const fileStream = fs.createReadStream(localPath);
+
+  let sourceStreamError: Error | null = null;
+
+  fileStream.on('error', (error: Error) => {
+    sourceStreamError = error;
+
+    console.error('[MEGA] Source file stream error:', {
+      errorName: error.name,
+    });
+  });
+
+  let upload: any;
+  let diagnosticInterval: ReturnType<typeof setInterval> | undefined;
+
+  const startedAt = Date.now();
+
+  let lastProgressAt = startedAt;
+  let lastUploadedBytes = 0;
+
+  const progressListener = (progress: any) => {
+    lastProgressAt = Date.now();
+
+    lastUploadedBytes =
+      progress.bytesUploaded ?? lastUploadedBytes;
+
+    const percentage = progress.bytesTotal
+      ? (
+          (progress.bytesUploaded / progress.bytesTotal) *
+          100
+        ).toFixed(2)
+      : '0.00';
+
+    console.log(`[MEGA] Upload progress: ${percentage}%`, {
+      uploaded: progress.bytesUploaded,
+      total: progress.bytesTotal,
+    });
+  };
+
+  try {
+    // 4. Initialize MEGA upload
+    upload = folder.upload(
+      {
+        name: fileName,
+        size: stats.size,
+      },
+      fileStream,
+    );
+
+    console.log('[MEGA] Upload object created.');
+
+    // 5. Monitor upload progress
+    upload.on('progress', progressListener);
+
+    // 6. Periodic diagnostics
+    diagnosticInterval = setInterval(() => {
+      console.log('[MEGA DIAGNOSTICS]', {
+        elapsedSeconds: Math.round(
+          (Date.now() - startedAt) / 1000,
+        ),
+
+        secondsSinceProgress: Math.round(
+          (Date.now() - lastProgressAt) / 1000,
+        ),
+
+        uploadedBytes: lastUploadedBytes,
+        totalBytes: stats.size,
+
+        percentage: (
+          (lastUploadedBytes / stats.size) *
+          100
+        ).toFixed(2),
+
+        fileStreamDestroyed: fileStream.destroyed,
+        fileStreamClosed: fileStream.closed,
+        sourceStreamFailed: sourceStreamError !== null,
+      });
+    }, 5000);
+
+    console.log(
+      '[MEGA] Upload initialized. Waiting for completion...',
+    );
+
+    // 7. Wait for MEGA upload completion
+    const uploadedFile = await upload.complete;
+
+    // 8. Verify completion response
+    if (!uploadedFile) {
       throw new Error(
-        `Target folder with node ID ${folderNodeId} not found in MEGA`,
+        'MEGA upload completed without returning a file node.',
       );
     }
 
-    if (!fs.existsSync(localPath)) {
-      throw new Error(
-        `File does not exist: ${localPath}`,
-      );
-    }
+    console.log('[MEGA] Upload completed successfully:', {
+      size: uploadedFile.size,
 
-    const stats =
-      fs.statSync(localPath);
-
-    const fileName =
-      targetFileName ||
-      path.basename(localPath);
-
-    const fileStream =
-      fs.createReadStream(localPath);
-
-    console.log(
-      `[MEGA] Uploading '${fileName}' (${stats.size} bytes)`,
-    );
-
-    const upload =
-      folder.upload(
-        {
-          name: fileName,
-          size: stats.size,
-        },
-        fileStream,
-      );
-
-    const uploadedFile =
-      await upload.complete;
-
-    console.log(
-      `[MEGA] Uploaded '${fileName}' successfully.`,
-    );
+      durationSeconds: Math.round(
+        (Date.now() - startedAt) / 1000,
+      ),
+    });
 
     return uploadedFile;
+
+  } catch (error: any) {
+    console.error('[MEGA] uploadFile() failed:', {
+      errorName: error instanceof Error ? error.name : 'UnknownError',
+    });
+
+    throw error;
+
+  } finally {
+    // 9. Clean up diagnostics
+    if (diagnosticInterval) {
+      clearInterval(diagnosticInterval);
+    }
+
+    if (upload) {
+      upload.off('progress', progressListener);
+    }
+
+    // Destroy unfinished source streams
+    if (!fileStream.destroyed && !fileStream.closed) {
+      fileStream.destroy();
+    }
+
+    console.log('[MEGA] Upload operation finished:', {
+      durationSeconds: Math.round(
+        (Date.now() - startedAt) / 1000,
+      ),
+    });
   }
+}
+
 
   /**
    * Upload artwork.

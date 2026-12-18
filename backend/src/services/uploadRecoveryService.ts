@@ -75,6 +75,9 @@ export async function recoverStaleUploadOperations(): Promise<UploadRecoverySumm
   const operations =
     await prisma.uploadOperation.findMany({
       where: {
+        type: {
+          not: UploadOperationType.PROCESS_RENDITION,
+        },
         status: {
           in: [
             UploadStatus.PENDING,
@@ -114,6 +117,7 @@ export async function recoverStaleUploadOperations(): Promise<UploadRecoverySumm
         megaCoverNodeId: true,
         oldMegaAudioNodeId: true,
         oldMegaCoverNodeId: true,
+        oldRenditionNodeIds: true,
         trackId: true,
         updatedAt: true,
 
@@ -216,6 +220,8 @@ export async function recoverStaleUploadOperations(): Promise<UploadRecoverySumm
                 operation.oldMegaAudioNodeId,
               oldMegaCoverNodeId:
                 operation.oldMegaCoverNodeId,
+              oldRenditionNodeIds:
+                operation.oldRenditionNodeIds,
               trackId:
                 operation.trackId,
             },
@@ -233,6 +239,8 @@ export async function recoverStaleUploadOperations(): Promise<UploadRecoverySumm
                 operation.megaFolder,
               oldMegaAudioNodeId:
                 operation.oldMegaAudioNodeId,
+              oldRenditionNodeIds:
+                operation.oldRenditionNodeIds,
               trackId:
                 operation.trackId,
             },

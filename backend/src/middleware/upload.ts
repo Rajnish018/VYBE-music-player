@@ -1,6 +1,11 @@
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
+import {
+  AUDIO_EXTENSIONS,
+  AUDIO_MIME_TYPES,
+  MAX_AUDIO_UPLOAD_BYTES,
+} from '../services/audioUploadValidationService';
 
 /*
  * ============================================================
@@ -11,34 +16,6 @@ import fs from 'fs';
  *   cover -> one image file
  * ============================================================
  */
-
-const allowedAudioExtensions = new Set([
-  '.aac',
-  '.flac',
-  '.m4a',
-  '.mp3',
-  '.oga',
-  '.ogg',
-  '.wav',
-  '.webm',
-]);
-
-const allowedAudioMimeTypes = new Set([
-  'audio/aac',
-  'audio/flac',
-  'audio/m4a',
-  'audio/mp4',
-  'audio/mpeg',
-  'audio/mp3',
-  'audio/ogg',
-  'audio/wav',
-  'audio/wave',
-  'audio/webm',
-  'audio/x-m4a',
-  'audio/x-mpeg-3',
-  'audio/x-mp3',
-  'audio/x-wav',
-]);
 
 const allowedCoverExtensions = new Set([
   '.jpg',
@@ -62,9 +39,8 @@ const allowedCoverMimeTypes = new Set([
  */
 const uploadDir = path.join(__dirname, '../../tmp');
 
-if (!fs.existsSync(uploadDir)) {
-  fs.mkdirSync(uploadDir, { recursive: true });
-}
+fs.mkdirSync(uploadDir, { recursive: true, mode: 0o700 });
+fs.chmodSync(uploadDir, 0o700);
 
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
@@ -93,13 +69,13 @@ const fileFilter: multer.Options['fileFilter'] = (
 
   /* ---------------- AUDIO ---------------- */
   if (file.fieldname === 'audio') {
-    if (!allowedAudioExtensions.has(ext)) {
+    if (!AUDIO_EXTENSIONS.has(ext)) {
       return cb(
         new multer.MulterError('LIMIT_UNEXPECTED_FILE', 'audio'),
       );
     }
 
-    if (!allowedAudioMimeTypes.has(file.mimetype.toLowerCase())) {
+    if (!AUDIO_MIME_TYPES.has(file.mimetype.toLowerCase())) {
       return cb(
         new Error(
           `Invalid audio MIME type: ${file.mimetype}.`,
@@ -142,7 +118,7 @@ const fileFilter: multer.Options['fileFilter'] = (
 export const upload = multer({
   storage,
   limits: {
-    fileSize: 100 * 1024 * 1024,
+    fileSize: MAX_AUDIO_UPLOAD_BYTES,
     files: 2,
   },
   fileFilter,

@@ -13,7 +13,8 @@ import {
 import {
   authenticate,
   requireAdmin,
-} from '../middleware/auth';
+} from '../middleware/auth.middleware';
+import { validateArtistParam } from '../middleware/validateUuidParams';
 
 import {
   artistUpload,
@@ -21,6 +22,7 @@ import {
 
 const router =
   Router();
+router.param('id', validateArtistParam('id'));
 
 /*
 |--------------------------------------------------------------------------

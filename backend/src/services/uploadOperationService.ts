@@ -20,6 +20,7 @@ export interface UpdateUploadOperationData {
   megaCoverNodeId?: string | null;
   oldMegaAudioNodeId?: string | null;
   oldMegaCoverNodeId?: string | null;
+  oldRenditionNodeIds?: string[];
   trackId?: string | null;
   error?: string | null;
 }
@@ -92,7 +93,8 @@ function isTerminalStatus(
   return (
     status === UploadStatus.COMPLETED ||
     status === UploadStatus.ROLLED_BACK ||
-    status === UploadStatus.FAILED
+    status === UploadStatus.FAILED ||
+    status === UploadStatus.CANCELLED
   );
 }
 

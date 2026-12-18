@@ -8,6 +8,12 @@ import cors from 'cors';
 import morgan from 'morgan';
 import dotenv from 'dotenv';
 import path from 'path';
+import { bigIntJsonReplacer } from './utils/jsonSerialization';
+import {
+  getHttpErrorCode,
+  getHttpErrorStatus,
+  sanitizeRequestPath,
+} from './utils/apiContract';
 
 /* =========================================================
    ENVIRONMENT
@@ -26,6 +32,10 @@ dotenv.config({
 ========================================================= */
 
 import { rateLimiter } from './middleware/rateLimiter';
+import { albumSaveRoutes, userSavedAlbumRoutes } from './routes/savedAlbums';
+import { validateObjectBody } from './middleware/validateRequest';
+import { standardizeErrorResponses } from './middleware/apiResponseContract';
+import { securityHeaders } from './middleware/securityHeaders';
 
 /* =========================================================
    ROUTES
@@ -65,6 +75,10 @@ import { megaService } from './services/megaService';
 import {
   recoverStaleUploadOperations,
 } from './services/uploadRecoveryService';
+import { pruneExpiredPlaybackMetrics } from './services/playbackMetricsService';
+import { pruneExpiredPlaybackEvents } from './services/playbackEventRetentionService';
+import { pruneExpiredRenditionWorkerMetrics } from './services/renditionMetricsService';
+import { refreshTrackPopularityScores } from './services/recommendationPopularityService';
 
 import {
   acquireLock,
@@ -76,6 +90,10 @@ import {
 ========================================================= */
 
 const app = express();
+
+// Serialize Prisma BigInt values safely in all JSON responses.
+app.set('json replacer', bigIntJsonReplacer);
+app.use(securityHeaders);
 
 const PORT = Number(
   process.env.PORT || 3000,
@@ -143,6 +161,7 @@ app.use(
     allowedHeaders: [
       'Content-Type',
       'Authorization',
+      'Idempotency-Key',
       'Range',
       'X-Request-ID',
     ],
@@ -152,6 +171,8 @@ app.use(
       'Accept-Ranges',
       'Content-Length',
       'X-Request-ID',
+      'Idempotency-Replayed',
+      'Retry-After',
     ],
   }),
 );
@@ -160,11 +181,26 @@ app.use(
    LOGGING
 ========================================================= */
 
+morgan.token('url', (req) => sanitizeRequestPath(req?.url || '-'));
+morgan.token('referrer', (req) => {
+  const referrer = req?.headers.referer;
+  return typeof referrer === 'string'
+    ? sanitizeRequestPath(referrer)
+    : '-';
+});
+morgan.token('request-id', (_req, res) => {
+  const requestId = res.getHeader('X-Request-ID');
+  return typeof requestId === 'string' &&
+    /^[A-Za-z0-9._:-]{1,128}$/.test(requestId)
+    ? requestId
+    : '-';
+});
+
 app.use(
   morgan(
     process.env.NODE_ENV === 'production'
-      ? 'combined'
-      : 'dev',
+      ? ':remote-addr - :remote-user [:date[clf]] ":method :url HTTP/:http-version" :status :res[content-length] :response-time ms ":referrer" ":user-agent" :request-id'
+      : ':method :url :status :response-time ms - :res[content-length] :request-id',
   ),
 );
 
@@ -190,8 +226,15 @@ app.use(
     res: Response,
     next: NextFunction,
   ) => {
+    const requestIdCandidates = [
+      req.header('X-Request-ID'),
+      typeof req.query.rid === 'string' ? req.query.rid : undefined,
+    ];
     const requestId =
-      req.header('X-Request-ID') ||
+      requestIdCandidates.find((candidate) =>
+        typeof candidate === 'string' &&
+        /^[A-Za-z0-9._:-]{1,128}$/.test(candidate),
+      ) ||
       `${Date.now()}-${Math.random()
         .toString(36)
         .slice(2)}`;
@@ -204,6 +247,9 @@ app.use(
     next();
   },
 );
+
+app.use(standardizeErrorResponses);
+app.use(validateObjectBody);
 
 /* =========================================================
    DISTRIBUTED RATE LIMIT
@@ -228,46 +274,18 @@ app.use(rateLimiter);
    LOCAL UPLOADS
 ========================================================= */
 
-/*
- * Local uploads are disabled by default.
- *
- * For horizontally scaled production:
- *
- *     API #1 → local filesystem
- *     API #2 → different filesystem
- *
- * is NOT safe.
- *
- * Your permanent media should remain in MEGA/object storage.
- *
- * Enable this only for local development if needed:
- *
- * ENABLE_LOCAL_UPLOADS=true
- */
-
-// if (
-//   process.env.ENABLE_LOCAL_UPLOADS ===
-//   'true'
-// ) {
-//   app.use(
-//     '/uploads',
-//     express.static(
-//       path.resolve(
-//         process.cwd(),
-//         'uploads',
-//       ),
-//     ),
-//   );
-// }
-
 const uploadsPath = path.resolve(
   process.cwd(),
   'uploads',
 );
 
+// Artist covers are intentionally public; private uploads and temp files are not.
 app.use(
-  '/uploads',
-  express.static(uploadsPath),
+  '/uploads/artists',
+  express.static(path.join(uploadsPath, 'artists'), {
+    dotfiles: 'deny',
+    index: false,
+  }),
 );
 /* =========================================================
    LIVENESS HEALTH CHECK
@@ -494,6 +512,9 @@ app.use(
   trackRoutes,
 );
 
+app.use('/api/albums', albumSaveRoutes);
+app.use('/api/users', userSavedAlbumRoutes);
+
 app.use(
   '/api/playlists',
   playlistRoutes,
@@ -535,7 +556,8 @@ app.use(
   ) => {
     res.status(404).json({
       error: 'Route not found',
-      path: req.originalUrl,
+      code: 'ROUTE_NOT_FOUND',
+      path: sanitizeRequestPath(req.originalUrl),
       requestId:
         res.getHeader(
           'X-Request-ID',
@@ -550,37 +572,38 @@ app.use(
 
 app.use(
   (
-    err: any,
-    _req: Request,
+    err: unknown,
+    req: Request,
     res: Response,
-    _next: NextFunction,
+    next: NextFunction,
   ) => {
-    console.error(
-      '[ERROR] Unhandled server error:',
-      err,
-    );
-
     if (res.headersSent) {
-      return;
+      return next(err);
     }
 
-    const status =
-      Number(err?.status) || 500;
+    const status = getHttpErrorStatus(err);
+    console.error('[ERROR] Unhandled server error:', {
+      requestId: res.getHeader('X-Request-ID'),
+      errorName: err instanceof Error ? err.name : 'UnknownError',
+      path: sanitizeRequestPath(req.originalUrl),
+    });
 
     /*
      * Don't expose internal error details
      * in production.
      */
 
-    const message =
-      process.env.NODE_ENV ===
-      'production'
-        ? 'Internal server error'
-        : err?.message ||
-          'Internal server error';
+    const message = getHttpErrorCode(err, status) === 'DATABASE_UNAVAILABLE'
+      ? 'Database temporarily unavailable. Please retry shortly.'
+      : process.env.NODE_ENV === 'production'
+      ? 'Internal server error'
+      : err instanceof Error
+        ? err.message
+        : 'Internal server error';
 
     res.status(status).json({
       error: message,
+      code: getHttpErrorCode(err, status),
 
       requestId:
         res.getHeader(
@@ -597,6 +620,40 @@ app.use(
 let server:
   | ReturnType<typeof app.listen>
   | undefined;
+let playbackDataCleanupTimer: NodeJS.Timeout | undefined;
+
+async function prunePlaybackData() {
+  try {
+    const [playbackResult, playbackEventResult, renditionResult, popularityResult] = await Promise.all([
+      pruneExpiredPlaybackMetrics(),
+      pruneExpiredPlaybackEvents(),
+      process.env.RENDITION_METRICS_ENABLED === 'true'
+        ? pruneExpiredRenditionWorkerMetrics()
+        : Promise.resolve({ count: 0 }),
+      refreshTrackPopularityScores().catch((error) => {
+        console.warn('[POPULARITY] Failed to refresh track popularity scores:', error);
+        return { updatedCount: 0 };
+      }),
+    ]);
+    if (
+      playbackResult.count > 0 ||
+      playbackEventResult.count > 0 ||
+      renditionResult.count > 0 ||
+      popularityResult.updatedCount > 0
+    ) {
+      console.info('[RETENTION] Pruned expired playback data and refreshed popularity.', {
+        playback: playbackResult.count,
+        playbackEvents: playbackEventResult.count,
+        renditionWorker: renditionResult.count,
+        popularityUpdated: popularityResult.updatedCount,
+      });
+    }
+  } catch (error) {
+    console.error('[RETENTION] Playback data cleanup failed.', {
+      errorName: error instanceof Error ? error.name : 'UnknownError',
+    });
+  }
+}
 
 /* =========================================================
    UPLOAD RECOVERY
@@ -698,6 +755,7 @@ function validateEnvironment() {
 
   const required = [
   'JWT_SECRET',
+  'PLAYBACK_TICKET_SECRET',
   'DATABASE_URL',
   'UPSTASH_REDIS_REST_URL',
   'UPSTASH_REDIS_REST_TOKEN',
@@ -715,6 +773,35 @@ function validateEnvironment() {
       `Missing required production environment variables: ${missing.join(
         ', ',
       )}`,
+    );
+  }
+
+  const weakSecrets = ['JWT_SECRET', 'PLAYBACK_TICKET_SECRET']
+    .filter((key) => (process.env[key]?.trim().length ?? 0) < 32);
+  if (weakSecrets.length > 0) {
+    throw new Error(
+      `Production secrets must contain at least 32 characters: ${weakSecrets.join(', ')}`,
+    );
+  }
+
+  const origins = (process.env.CORS_ORIGINS || '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+  const hasInsecureOrigin = origins.some((origin) => {
+    if (origin.includes('*')) {
+      return true;
+    }
+    try {
+      const parsed = new URL(origin);
+      return parsed.protocol !== 'https:' || parsed.origin !== origin;
+    } catch {
+      return true;
+    }
+  });
+  if (origins.length === 0 || hasInsecureOrigin) {
+    throw new Error(
+      'Production CORS_ORIGINS must contain only explicit HTTPS origins.',
     );
   }
 }
@@ -795,6 +882,13 @@ async function bootstrap() {
     console.log(
       '[STARTUP] PostgreSQL connected successfully.',
     );
+
+    void prunePlaybackData();
+    playbackDataCleanupTimer = setInterval(
+      () => void prunePlaybackData(),
+      60 * 60 * 1000,
+    );
+    playbackDataCleanupTimer.unref();
 
     /* ---------------------------------------------
        MEGA
@@ -950,6 +1044,11 @@ async function shutdown(
   }
 
   shuttingDown = true;
+
+  if (playbackDataCleanupTimer) {
+    clearInterval(playbackDataCleanupTimer);
+    playbackDataCleanupTimer = undefined;
+  }
 
   console.log('');
 

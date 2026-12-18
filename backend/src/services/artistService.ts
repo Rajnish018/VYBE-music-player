@@ -1,25 +1,10 @@
 import { Prisma } from '@prisma/client';
+import { randomUUID } from 'crypto';
 
-/**
- * Split a comma-separated artist string into individual artist names.
- *
- * Example:
- *
- * "Arijit Singh, Shreya Ghoshal"
- *
- * becomes:
- *
- * [
- *   "Arijit Singh",
- *   "Shreya Ghoshal"
- * ]
- */
 export function splitArtistNames(
   value: string | null | undefined,
 ): string[] {
-  if (!value) {
-    return [];
-  }
+  if (!value) return [];
 
   return [
     ...new Set(
@@ -31,21 +16,7 @@ export function splitArtistNames(
   ];
 }
 
-/**
- * Normalize an individual artist name for database lookup.
- *
- * Examples:
- *
- * "Arijit Singh"
- * " arijit   singh "
- *
- * both become:
- *
- * "arijit singh"
- */
-export function normalizeArtistEntityName(
-  value: string,
-): string {
+export function normalizeArtistEntityName(value: string): string {
   return String(value || '')
     .normalize('NFKC')
     .trim()
@@ -54,101 +25,164 @@ export function normalizeArtistEntityName(
 }
 
 /**
- * Create/update Artist records and synchronize
- * TrackArtist relationships for a track.
- *
- * Example:
- *
- * Track.artist =
- * "Arijit Singh, Shreya Ghoshal"
- *
- * creates:
- *
- * Artist
- * ├── Arijit Singh
- * └── Shreya Ghoshal
- *
- * TrackArtist
- * ├── Track -> Arijit Singh
- * └── Track -> Shreya Ghoshal
+ * URL-safe catalog identifier. The caller supplies a short unique suffix so
+ * transliteration collisions (or names made solely of punctuation) cannot
+ * make a catalog write fail.
  */
+export function createArtistSlug(value: string, uniqueSuffix: string): string {
+  const base = String(value || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 72) || 'artist';
+
+  return `${base}-${uniqueSuffix.replace(/[^a-z0-9]/gi, '').slice(0, 12)}`;
+}
+
+interface SyncTrackArtistsOptions {
+  replaceExisting?: boolean;
+}
+
 export async function syncTrackArtists(
   tx: Prisma.TransactionClient,
   trackId: string,
   artistValue: string,
+  options: SyncTrackArtistsOptions = {},
 ): Promise<void> {
-  const artistNames =
-    splitArtistNames(artistValue);
+  const startedAt = Date.now();
 
-  /*
-   * Remove the current artist relationships first.
-   *
-   * This is important when an admin edits a song.
-   *
-   * Example:
-   *
-   * BEFORE:
-   * Arijit Singh, Shreya Ghoshal
-   *
-   * AFTER:
-   * Arijit Singh, Vishal Dadlani
-   *
-   * The old Shreya relationship must be removed.
-   */
-  await tx.trackArtist.deleteMany({
-    where: {
-      trackId,
-    },
-  });
+  const {
+    replaceExisting = true,
+  } = options;
 
-  /*
-   * Create/reuse each individual Artist.
-   */
-  for (const artistName of artistNames) {
-    const normalizedName =
-      normalizeArtistEntityName(
-        artistName,
-      );
+  const log = (message: string, data?: unknown) => {
+    console.log(
+      `[ARTIST SYNC] ${message} | ${Date.now() - startedAt}ms`,
+      data ?? '',
+    );
+  };
 
-    if (!normalizedName) {
-      continue;
-    }
+  try {
+    // 1. Normalize and deduplicate artists.
+    const uniqueArtists = new Map<
+      string,
+      { name: string; normalizedName: string }
+    >();
 
-    /*
-     * Reuse an existing Artist if it already exists.
-     *
-     * Otherwise create a new one.
-     */
-    const artist =
-      await tx.artist.upsert({
-        where: {
-          normalizedName,
-        },
+    for (const artistName of splitArtistNames(artistValue)) {
+      const normalizedName =
+        normalizeArtistEntityName(artistName);
 
-        update: {
-          /*
-           * Keep the existing artist's current
-           * name when possible.
-           *
-           * We intentionally don't modify coverUrl,
-           * coverMimeType or coverUpdatedAt here.
-           */
-        },
+      if (!normalizedName) continue;
 
-        create: {
+      if (!uniqueArtists.has(normalizedName)) {
+        uniqueArtists.set(normalizedName, {
           name: artistName,
           normalizedName,
-        },
+        });
+      }
+    }
+
+    const artistsToSync = [...uniqueArtists.values()];
+
+    log('Starting', {
+      trackId,
+      artistCount: artistsToSync.length,
+      replaceExisting,
+    });
+
+    // 2. Delete existing relationships only when updating.
+    if (replaceExisting) {
+      await tx.trackArtist.deleteMany({
+        where: { trackId },
       });
 
-    /*
-     * Connect the Artist to this Track.
-     */
-    await tx.trackArtist.create({
-      data: {
-        trackId,
-        artistId: artist.id,
+      log('Existing relationships deleted');
+    }
+
+    // 3. Nothing else to do if no artists exist.
+    if (artistsToSync.length === 0) {
+      log('No artists found');
+      return;
+    }
+
+    const normalizedNames = artistsToSync.map(
+      (artist) => artist.normalizedName,
+    );
+
+    // 4. Create missing artists.
+    await tx.artist.createMany({
+      data: artistsToSync.map((artist) => {
+        const id = randomUUID();
+        return {
+          ...artist,
+          id,
+          slug: createArtistSlug(artist.name, id),
+        };
+      }),
+      skipDuplicates: true,
+    });
+
+    log('Artist creation completed');
+
+    // 5. Retrieve artist IDs.
+    const artists = await tx.artist.findMany({
+      where: {
+        normalizedName: {
+          in: normalizedNames,
+        },
+      },
+      select: {
+        id: true,
+        normalizedName: true,
       },
     });
+
+    if (artists.length !== artistsToSync.length) {
+      const retrievedNames = new Set(
+        artists.map((artist) => artist.normalizedName),
+      );
+
+      const missingArtists = normalizedNames.filter(
+        (name) => !retrievedNames.has(name),
+      );
+
+      throw new Error(
+        `Unable to retrieve all artists for track ${trackId}. Missing: ${missingArtists.join(', ')}`,
+      );
+    }
+
+    log('Artists retrieved', {
+      requested: artistsToSync.length,
+      retrieved: artists.length,
+    });
+
+    // 6. Create relationships.
+    await tx.trackArtist.createMany({
+      data: artists.map((artist, position) => ({
+        trackId,
+        artistId: artist.id,
+        role: position === 0 ? 'PRIMARY' : 'FEATURED',
+        position,
+      })),
+      skipDuplicates: true,
+    });
+
+    log('Completed successfully', {
+      relationshipCount: artists.length,
+      totalDuration: Date.now() - startedAt,
+    });
+  } catch (error) {
+    console.error(
+      `[ARTIST SYNC] FAILED after ${Date.now() - startedAt}ms`,
+      {
+        trackId,
+        error,
+      },
+    );
+
+    throw error;
   }
 }

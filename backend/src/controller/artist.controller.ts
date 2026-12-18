@@ -21,6 +21,7 @@ import {
 import fs from 'fs/promises';
 
 import path from 'path';
+import { randomUUID } from 'crypto';
 
 
 
@@ -36,13 +37,21 @@ import {
 
   normalizeArtistEntityName,
 
+  createArtistSlug,
+
 } from '../services/artistService';
 
 
 
 import {
 
+  invalidateArtistCache,
+
   invalidateTrackCache,
+
+  redisService,
+
+  redisTtl,
 
 } from '../services/redisService';
 
@@ -318,21 +327,26 @@ export async function getArtists(
 
   try {
 
-    const search =
+    const rawSearch = req.query.search;
+    if (
+      rawSearch !== undefined &&
+      (typeof rawSearch !== 'string' || rawSearch.length > 200)
+    ) {
+      return res.status(400).json({
+        error: 'INVALID_QUERY',
+        message: 'search must be a single string no longer than 200 characters.',
+      });
+    }
 
-      typeof req.query.search ===
-
-      'string'
-
-        ? req.query.search.trim()
-
-        : '';
+    const search = typeof rawSearch === 'string'
+      ? rawSearch.trim()
+      : '';
 
 
 
-    const artists =
-
-      await prisma.artist.findMany({
+    const cacheKey = `artists:list:admin:${encodeURIComponent(search || 'all')}:v1`;
+    const cachedArtists = await redisService.getJson<any[]>(cacheKey);
+    const artists = cachedArtists ?? await prisma.artist.findMany({
 
         where: search
 
@@ -363,8 +377,8 @@ export async function getArtists(
                       normalizeArtistEntityName(
 
                         search,
-
                       ),
+
 
                   },
 
@@ -403,6 +417,10 @@ export async function getArtists(
       });
 
 
+
+    if (cachedArtists === null) {
+      await redisService.setJson(cacheKey, artists, redisTtl.artists);
+    }
 
     return res.status(200).json({
 
@@ -1116,11 +1134,20 @@ export async function createArtist(
 
 
 
+    const artistId = randomUUID();
     const artist =
 
       await prisma.artist.create({
 
         data: {
+
+          id: artistId,
+
+          slug: createArtistSlug(cleanName, artistId),
+
+          // The existing admin form has no publish action. Preserve its
+          // established behavior until the draft workflow is available.
+          status: 'PUBLISHED',
 
           name:
 
@@ -1175,6 +1202,9 @@ export async function createArtist(
       null;
 
 
+
+    await invalidateArtistCache(artist.id);
+    await redisService.delByPattern('artists:public-detail:*');
 
     return res.status(201).json({
 
@@ -1267,6 +1297,9 @@ export async function createArtist(
         );
 
       } catch {}
+
+
+
 
     }
 
@@ -2220,6 +2253,8 @@ export async function updateArtist(
 
           invalidateTrackCache(
 
+
+
             track.trackId,
 
           ),
@@ -2229,6 +2264,9 @@ export async function updateArtist(
     );
 
 
+
+    await invalidateArtistCache(id);
+    await redisService.delByPattern('artists:public-detail:*');
 
     const trackCount =
 
@@ -2531,6 +2569,9 @@ export async function deleteArtist(
     });
 
 
+    await invalidateArtistCache(id);
+    await redisService.delByPattern('artists:public-detail:*');
+
 
     /*
 
@@ -2620,23 +2661,32 @@ export async function getPublicArtists(
 
   try {
 
-    const search =
+    const rawSearch = req.query.search;
+    if (
+      rawSearch !== undefined &&
+      (typeof rawSearch !== 'string' || rawSearch.length > 200)
+    ) {
+      return res.status(400).json({
+        error: 'INVALID_QUERY',
+        message: 'search must be a single string no longer than 200 characters.',
+      });
+    }
 
-      typeof req.query.search === 'string'
-
-        ? req.query.search.trim()
-
-        : '';
+    const search = typeof rawSearch === 'string'
+      ? rawSearch.trim()
+      : '';
 
 
 
-    const artists =
+    const cacheKey = `artists:list:public:${encodeURIComponent(search || 'all')}:v2`;
+    const cachedArtists = await redisService.getJson<any[]>(cacheKey);
+    const artists = cachedArtists ?? await prisma.artist.findMany({
 
-      await prisma.artist.findMany({
+        where: {
 
-        where: search
+          status: 'PUBLISHED',
 
-          ? {
+          ...(search ? {
 
               OR: [
 
@@ -2666,9 +2716,9 @@ export async function getPublicArtists(
 
               ],
 
-            }
+            } : {}),
 
-          : undefined,
+        },
 
 
 
@@ -2679,6 +2729,12 @@ export async function getPublicArtists(
           name: true,
 
           normalizedName: true,
+
+          slug: true,
+
+          bannerUrl: true,
+
+          verified: true,
 
           coverUrl: true,
 
@@ -2710,6 +2766,10 @@ export async function getPublicArtists(
 
 
 
+    if (cachedArtists === null) {
+      await redisService.setJson(cacheKey, artists, redisTtl.artists);
+    }
+
     return res.json({
 
       artists: artists.map(
@@ -2727,6 +2787,12 @@ export async function getPublicArtists(
           normalizedName:
 
             artist.normalizedName,
+
+          slug: artist.slug,
+
+          bannerUrl: artist.bannerUrl,
+
+          verified: artist.verified,
 
 
 
@@ -2822,13 +2888,17 @@ export async function getPublicArtist(
 
 
 
-    const artist =
+    const cacheKey = `artists:public-detail:${id}:v2`;
+    const cachedArtist = await redisService.getJson<any>(cacheKey);
+    const artist = cachedArtist ??
 
-      await prisma.artist.findUnique({
+      await prisma.artist.findFirst({
 
         where: {
 
           id,
+
+          status: 'PUBLISHED',
 
         },
 
@@ -2841,6 +2911,12 @@ export async function getPublicArtist(
           name: true,
 
           normalizedName: true,
+
+          slug: true,
+
+          bannerUrl: true,
+
+          verified: true,
 
           coverUrl: true,
 
@@ -2863,6 +2939,10 @@ export async function getPublicArtist(
       });
 
 
+
+    if (cachedArtist === null && artist) {
+      await redisService.setJson(cacheKey, artist, redisTtl.artists);
+    }
 
     if (!artist) {
 
@@ -2893,6 +2973,12 @@ export async function getPublicArtist(
         normalizedName:
 
           artist.normalizedName,
+
+        slug: artist.slug,
+
+        bannerUrl: artist.bannerUrl,
+
+        verified: artist.verified,
 
 
 
@@ -2938,4 +3024,39 @@ export async function getPublicArtist(
 
   }
 
+}
+
+/** Resolve a public profile by its stable, URL-safe catalog slug. */
+export async function getPublicArtistBySlug(req: Request, res: Response) {
+  try {
+    const slug = String(req.params.slug || '').trim().toLowerCase();
+    if (!slug || slug.length > 100) {
+      return res.status(400).json({ error: 'INVALID_ARTIST_SLUG', message: 'Invalid artist slug.' });
+    }
+
+    const cacheKey = `artists:public-slug:${slug}:v1`;
+    const cachedArtist = await redisService.getJson<any>(cacheKey);
+    const artist = cachedArtist ?? await prisma.artist.findFirst({
+      where: { slug, status: 'PUBLISHED' },
+      select: {
+        id: true, name: true, normalizedName: true, slug: true,
+        bannerUrl: true, verified: true, coverUrl: true, description: true,
+        _count: { select: { tracks: true } },
+      },
+    });
+
+    if (!artist) return res.status(404).json({ message: 'Artist not found' });
+    if (cachedArtist === null) await redisService.setJson(cacheKey, artist, redisTtl.artists);
+
+    return res.json({
+      artist: {
+        ...artist,
+        coverUrl: normalizeArtistCoverUrl(req, artist.coverUrl),
+        trackCount: artist._count.tracks,
+      },
+    });
+  } catch (error) {
+    console.error('[PUBLIC ARTIST] Failed to load artist by slug:', error);
+    return res.status(500).json({ message: 'Failed to load artist' });
+  }
 }

@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../config/db';
-import { authenticate } from '../middleware/auth';
+import { authenticate } from '../middleware/auth.middleware';
+import { registerUuidParams } from '../middleware/validateUuidParams';
 import {
   invalidateFavoritesCache,
   redisKeys,
@@ -9,6 +10,7 @@ import {
 } from '../services/redisService';
 
 const router = Router();
+registerUuidParams(router, ['trackId']);
 
 // GET /api/favorites
 router.get('/', authenticate, async (req: Request, res: Response) => {
@@ -87,6 +89,7 @@ router.post('/:trackId', authenticate, async (req: Request, res: Response) => {
     });
 
     await invalidateFavoritesCache(req.user!.id);
+    await redisService.delByPattern(`recommendations:user:${req.user!.id}:*`);
 
     return res.status(201).json({ message: 'Track added to favorites', track });
   } catch (error) {
@@ -125,6 +128,7 @@ router.delete('/:trackId', authenticate, async (req: Request, res: Response) => 
     });
 
     await invalidateFavoritesCache(req.user!.id);
+    await redisService.delByPattern(`recommendations:user:${req.user!.id}:*`);
 
     return res.status(200).json({ message: 'Track removed from favorites successfully' });
   } catch (error) {

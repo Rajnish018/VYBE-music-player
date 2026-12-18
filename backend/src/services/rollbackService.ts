@@ -8,6 +8,7 @@ import {
   getUploadOperation,
   updateUploadOperation,
 } from './uploadOperationService';
+import { getStorageAdapter } from './storage';
 
 export interface RollbackContext {
   operationId: string;
@@ -24,6 +25,7 @@ export interface RollbackContext {
    */
   oldMegaAudioNodeId?: string | null;
   oldMegaCoverNodeId?: string | null;
+  oldRenditionNodeIds?: string[];
 
   /*
    * Database resource, if applicable.
@@ -61,7 +63,7 @@ async function deleteMegaNode(
 
   try {
     console.log(
-      `[CLEANUP] Deleting ${label} node ${nodeId}`,
+      `[CLEANUP] Deleting ${label} storage node.`,
     );
 
     await megaService.deleteFile(
@@ -72,16 +74,31 @@ async function deleteMegaNode(
       `[CLEANUP] ${label} cleanup completed.`,
     );
   } catch (error) {
-    const message =
-      toErrorMessage(error);
-
     console.error(
-      `[CLEANUP] Failed to delete ${label}: ${message}`,
+      `[CLEANUP] Failed to delete ${label}.`,
+      { errorName: error instanceof Error ? error.name : 'UnknownError' },
     );
 
     errors.push(
-      `${label} cleanup failed: ${message}`,
+      `${label} cleanup failed.`,
     );
+  }
+}
+
+async function deleteRenditionNodes(
+  nodeIds: readonly string[],
+  errors: string[],
+): Promise<void> {
+  const adapter = getStorageAdapter('MEGA');
+  for (const nodeId of nodeIds) {
+    try {
+      await adapter.deleteObject(nodeId);
+    } catch (error) {
+      console.error('[CLEANUP] Failed to delete generated rendition.', {
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+      });
+      errors.push('Generated rendition cleanup failed.');
+    }
   }
 }
 
@@ -167,6 +184,10 @@ export async function cleanupDeletedTrackResources(
   await deleteMegaNode(
     'old cover',
     context.oldMegaCoverNodeId,
+    errors,
+  );
+  await deleteRenditionNodes(
+    context.oldRenditionNodeIds ?? [],
     errors,
   );
 
@@ -410,6 +431,11 @@ export async function cleanupDeletedTrackOperation(
         fallbackContext?.oldMegaCoverNodeId ??
         null,
 
+      oldRenditionNodeIds:
+        operation.oldRenditionNodeIds ??
+        fallbackContext?.oldRenditionNodeIds ??
+        [],
+
       trackId:
         operation.trackId ??
         fallbackContext?.trackId ??
@@ -532,6 +558,12 @@ export async function cleanupDeletedAudioOperation(
     operation.oldMegaAudioNodeId ??
       fallbackContext?.oldMegaAudioNodeId ??
       null,
+    errors,
+  );
+  await deleteRenditionNodes(
+    operation.oldRenditionNodeIds ??
+      fallbackContext?.oldRenditionNodeIds ??
+      [],
     errors,
   );
 
