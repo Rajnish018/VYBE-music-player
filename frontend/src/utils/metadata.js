@@ -1,4 +1,6 @@
-import { parseBlob, selectCover } from 'music-metadata';
+// ============================================================
+// EMPTY METADATA
+// ============================================================
 
 export const emptyTrackMetadata = {
   title: '',
@@ -7,6 +9,7 @@ export const emptyTrackMetadata = {
   genre: '',
   year: '',
   duration: '',
+
   thumbnailUrl: '',
   hasArtwork: false,
   artworkMimeType: '',
@@ -17,24 +20,65 @@ export const emptyTrackMetadata = {
   artworkHeight: 0,
 };
 
-/* =========================================================
-   DOWNLOAD / WEBSITE SOURCE PATTERNS
-   ========================================================= */
+// ============================================================
+// HTML ENTITY DECODER
+// ============================================================
+
+function decodeHtmlEntities(value = '') {
+  if (value === null || value === undefined) {
+    return '';
+  }
+
+  const input = String(value);
+
+  if (typeof document !== 'undefined') {
+    const textarea = document.createElement('textarea');
+    textarea.innerHTML = input;
+    return textarea.value;
+  }
+
+  return input
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&#39;/gi, "'")
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&#(\d+);/g, (_, code) =>
+      String.fromCodePoint(Number(code))
+    )
+    .replace(/&#x([0-9a-f]+);/gi, (_, code) =>
+      String.fromCodePoint(parseInt(code, 16))
+    );
+}
+
+// ============================================================
+// DOWNLOAD WEBSITE PATTERNS
+// ============================================================
 
 const SOURCE_REGEX =
   '(?:www\\.)?' +
-  '(?:pagalnew|pagalworld|pagalworlds|koshalworld|' +
+  '(?:' +
+  'pagalnew|pagalworld|pagalworlds|koshalworld|' +
   'mr[\\s-]*jatt|dj[\\s-]*punjab|dj[\\s-]*maza|' +
-  'wynk|jiosaavn|gaana)' +
-  '(?:\\.(?:com|in|net|org))?';
+  'djmaza|djpunjab|mrjatt|' +
+  'wynk|jiosaavn|gaana|' +
+  'masstamilan|isaimini|starmusiq|' +
+  'songspk|wapking|waploaded|tubidy|' +
+  'mp3juice|mp3juices|mp3paw|' +
+  'musicmaza|ringtones|mobcup|' +
+  'sarkarimob|djyoungster|djharsh|' +
+  'musicdownload' +
+  ')' +
+  '(?:\\.(?:com|in|net|org|co|me|io))?';
 
-
-/* =========================================================
-   GENERAL CLEANER
-   ========================================================= */
+// ============================================================
+// GENERAL METADATA CLEANER
+// ============================================================
 
 export function cleanMetadataValue(value = '') {
-  let result = String(value ?? '');
+  let result = decodeHtmlEntities(value);
 
   result = result
     .replace(/\u00A0/g, ' ')
@@ -42,11 +86,25 @@ export function cleanMetadataValue(value = '') {
     .replace(/\s+/g, ' ')
     .trim();
 
-  // Remove:
-  // (PagalNew)
-  // [PagalNew]
-  // {PagalNew}
-  // (PagalNew.com)
+  if (!result) {
+    return '';
+  }
+
+  const invalidValues = new Set([
+    'unknown',
+    'unknown artist',
+    'unknown album',
+    'undefined',
+    'null',
+    'n/a',
+    '&quot;',
+  ]);
+
+  if (invalidValues.has(result.toLowerCase())) {
+    return '';
+  }
+
+  // Remove website names inside brackets.
   result = result.replace(
     new RegExp(
       `\\s*[([{]\\s*${SOURCE_REGEX}\\s*[)\\]}]`,
@@ -55,12 +113,7 @@ export function cleanMetadataValue(value = '') {
     ''
   );
 
-  // Remove:
-  // - PagalNew
-  // - PagalWorld
-  // - KoshalWorld
-  // - Mr Jatt
-  // - DJ Punjab
+  // Remove website names after separators.
   result = result.replace(
     new RegExp(
       `\\s*[-|_:]\\s*${SOURCE_REGEX}\\s*$`,
@@ -69,10 +122,7 @@ export function cleanMetadataValue(value = '') {
     ''
   );
 
-  // Remove:
-  // Download from PagalNew
-  // Downloaded from PagalNew
-  // Source: PagalNew
+  // Remove download source descriptions.
   result = result.replace(
     new RegExp(
       `\\s*(?:download(?:ed)?\\s*(?:from|at)?|source\\s*[:=-]?)\\s*${SOURCE_REGEX}\\s*$`,
@@ -81,26 +131,17 @@ export function cleanMetadataValue(value = '') {
     ''
   );
 
-  // Remove bitrate / sample rate.
-  result = result.replace(
-    /\s*[\(\[\{][^\)\]\}]*\b(?:kbps|kb\/s|kbs|kbits?\/s|khz|hz)\b[^\)\]\}]*[\)\]\}]/gi,
-    ' '
-  );
-
   return result
-    .replace(/\s+([)\]}])/g, '$1')
-    .replace(/([([{])\s+/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-
-/* =========================================================
-   TITLE CLEANER
-   ========================================================= */
+// ============================================================
+// TITLE CLEANER
+// ============================================================
 
 export function cleanTrackTitle(value = '') {
-  let result = String(value ?? '');
+  let result = decodeHtmlEntities(value);
 
   result = result
     .replace(/\u00A0/g, ' ')
@@ -108,89 +149,123 @@ export function cleanTrackTitle(value = '') {
     .replace(/\s+/g, ' ')
     .trim();
 
-  for (let pass = 0; pass < 10; pass += 1) {
-    const previous = result;
+  // Remove audio file extensions.
+  result = result.replace(
+    /\.(?:mp3|wav|flac|m4a|aac|ogg|opus|wma|aiff|alac)$/i,
+    ''
+  );
 
-    // (PagalNew)
-    // [PagalNew]
-    // {PagalNew}
-    result = result.replace(
-      new RegExp(
-        `\\s*[([{]\\s*${SOURCE_REGEX}\\s*[)\\]}]\\s*$`,
-        'i'
-      ),
-      ''
-    );
+  // Remove URLs.
+  result = result.replace(
+    /https?:\/\/\S+|www\.\S+/gi,
+    ''
+  );
 
-    // - PagalNew
-    // - PagalWorld
-    // - KoshalWorld
-    // - Mr Jatt
-    // - DJ Punjab
-    result = result.replace(
-      new RegExp(
-        `\\s*[-|_:]\\s*${SOURCE_REGEX}\\s*$`,
-        'i'
-      ),
-      ''
-    );
+  // Remove promotional phrases such as:
+  // (From Ramayana)
+  // [From Movie Name]
+  result = result.replace(
+    /\s*[\[(]\s*from\s+[^)\]]+[\])]/gi,
+    ''
+  );
 
-    // Download from PagalNew
-    result = result.replace(
-      new RegExp(
-        `\\s*(?:download(?:ed)?\\s*(?:from|at)?|source\\s*[:=-]?)\\s*${SOURCE_REGEX}\\s*$`,
-        'i'
-      ),
-      ''
-    );
+  // Remove website names inside brackets.
+  result = result.replace(
+    new RegExp(
+      `\\s*[([{]\\s*${SOURCE_REGEX}\\s*[)\\]}]`,
+      'gi'
+    ),
+    ''
+  );
 
-    // 320 Kbps
-    // 256 kbps
-    // 44.1 kHz
-    result = result.replace(
-      /\s*[-|_:]?\s*\(?\s*\d+(?:\.\d+)?\s*(?:kbps|kb\/s|kbs|kbits?\/s|khz|hz)\s*\)?\s*$/i,
-      ''
-    );
+  // Remove website names at the end.
+  result = result.replace(
+    new RegExp(
+      `\\s*[-|_:]\\s*${SOURCE_REGEX}\\s*$`,
+      'gi'
+    ),
+    ''
+  );
 
-    // Song - 01
-    // Song - 1
-    result = result.replace(
-      /\s*[-|_:]\s*\d+\s*$/,
-      ''
-    );
+  // Remove download source descriptions.
+  result = result.replace(
+    new RegExp(
+      `\\s*(?:download(?:ed)?\\s*(?:from|at)?|source\\s*[:=-]?)\\s*${SOURCE_REGEX}\\s*$`,
+      'gi'
+    ),
+    ''
+  );
 
-    // Song 01
-    result = result.replace(
-      /\s+\d+\s*$/,
-      ''
-    );
+  // Remove audio quality information.
+  result = result.replace(
+    /\s*[\[(]?\s*\d+(?:\.\d+)?\s*(?:kbps|kb\/s|kbs|kbit\/s|mbps|khz|hz)\s*[\])]?/gi,
+    ''
+  );
 
-    result = result.trim();
+  // Remove common promotional download labels.
+  result = result.replace(
+    /\b(?:official\s+download|free\s+download|mp3\s+download|high\s+quality|hq\s+audio|hd\s+audio)\b/gi,
+    ''
+  );
 
-    if (result === previous) {
-      break;
+  // Remove trailing numeric download IDs.
+  result = result.replace(
+    /\s*[-|_:]\s*\d{3,}\s*$/,
+    ''
+  );
+
+  // Remove duplicated sections when the same title
+  // appears more than once around a separator.
+  const parts = result
+    .split(/\s+-\s+/)
+    .map(part => part.trim())
+    .filter(Boolean);
+
+  if (parts.length > 1) {
+    const normalize = text =>
+      text
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]/gu, '');
+
+    const normalizedParts = parts.map(normalize);
+
+    const lastPart = parts[parts.length - 1];
+    const normalizedLast = normalizedParts[normalizedParts.length - 1];
+
+    const duplicateExists = normalizedParts
+      .slice(0, -1)
+      .some(part => part === normalizedLast);
+
+    if (normalizedLast && duplicateExists) {
+      result = lastPart;
     }
   }
 
   return result
-    .replace(/\s+([)\]}])/g, '$1')
-    .replace(/([([{])\s+/g, '$1')
     .replace(/\s+/g, ' ')
+    .replace(/^[\s\-_|:]+|[\s\-_|:]+$/g, '')
     .trim();
 }
 
-
-/* =========================================================
-   OTHER METADATA CLEANERS
-   ========================================================= */
+// ============================================================
+// ARTIST CLEANER
+// ============================================================
 
 export function cleanArtist(value = '') {
   return cleanMetadataValue(value);
 }
 
+// ============================================================
+// ALBUM CLEANER
+// ============================================================
+
 export function cleanAlbum(value = '') {
   return cleanMetadataValue(value);
 }
+
+// ============================================================
+// GENRE CLEANER
+// ============================================================
 
 export function cleanGenre(value = '') {
   const result = cleanMetadataValue(value);
@@ -215,6 +290,10 @@ export function cleanGenre(value = '') {
   return result;
 }
 
+// ============================================================
+// YEAR CLEANER
+// ============================================================
+
 export function cleanYear(value) {
   if (
     value === undefined ||
@@ -224,7 +303,15 @@ export function cleanYear(value) {
     return '';
   }
 
-  const year = Number(value);
+  const match = String(value).match(
+    /\b(18\d{2}|19\d{2}|20\d{2}|21\d{2}|2200)\b/
+  );
+
+  if (!match) {
+    return '';
+  }
+
+  const year = Number(match[1]);
 
   if (
     !Number.isInteger(year) ||
@@ -237,10 +324,9 @@ export function cleanYear(value) {
   return String(year);
 }
 
-
-/* =========================================================
-   ARTWORK
-   ========================================================= */
+// ============================================================
+// ARTWORK HELPERS
+// ============================================================
 
 function bytesToDataUrl(data, mimeType) {
   if (!data || !data.length) {
@@ -272,26 +358,27 @@ function bytesToDataUrl(data, mimeType) {
   return `data:${mimeType || 'image/jpeg'};base64,${btoa(binary)}`;
 }
 
+// ============================================================
+// DURATION
+// ============================================================
 
-/* =========================================================
-   DURATION
-   ========================================================= */
-function formatDuration(seconds) {
+export function formatDuration(seconds) {
   if (!Number.isFinite(seconds) || seconds <= 0) {
     return '';
   }
 
   const totalSeconds = Math.round(seconds);
+
   const minutes = Math.floor(totalSeconds / 60);
+
   const remainingSeconds = totalSeconds % 60;
 
   return `${minutes}:${String(remainingSeconds).padStart(2, '0')}`;
 }
 
-
-/* =========================================================
-   FILENAME FALLBACK
-   ========================================================= */
+// ============================================================
+// FILENAME HELPERS
+// ============================================================
 
 function cleanFilePart(value = '') {
   return String(value)
@@ -301,52 +388,95 @@ function cleanFilePart(value = '') {
     .trim();
 }
 
+// ============================================================
+// FILENAME METADATA INFERENCE
+// ============================================================
+
 export function inferTrackMetadata(file) {
-  const baseName = cleanFilePart(
-    file?.name || ''
-  );
+  const filename = cleanFilePart(file?.name || '');
 
-  const [
-    artistPart,
-    ...titleParts
-  ] = baseName.split(
-    /\s+-\s+|\s+--\s+/
-  );
+  // Split filename into sections.
+  let parts = filename
+    .split(/\s+-\s+/)
+    .map(part => cleanTrackTitle(part))
+    .filter(Boolean);
 
-  const hasArtistTitle =
-    Boolean(
-      artistPart &&
-      titleParts.length > 0
+  // Remove trailing numeric download IDs.
+  while (
+    parts.length &&
+    /^\d{3,}$/.test(parts[parts.length - 1])
+  ) {
+    parts.pop();
+  }
+
+  // Remove duplicate title sections.
+  const uniqueParts = [];
+
+  const normalize = value =>
+    value
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]/gu, '');
+
+  for (const part of parts) {
+    const normalized = normalize(part);
+
+    if (!normalized) {
+      continue;
+    }
+
+    const exists = uniqueParts.some(
+      existing => normalize(existing) === normalized
     );
 
-  let title = hasArtistTitle
-    ? titleParts.join(' - ')
-    : baseName;
+    if (!exists) {
+      uniqueParts.push(part);
+    }
+  }
 
-  let artist = hasArtistTitle
-    ? artistPart
-    : 'Unknown Artist';
-
-  title = cleanTrackTitle(title);
-  artist = cleanArtist(artist);
+  // Prefer the first meaningful section.
+  const title = uniqueParts[0] || '';
 
   return {
     ...emptyTrackMetadata,
 
-    title:
-      title || 'Untitled Track',
+    title: title || 'Untitled Track',
 
-    artist:
-      artist || 'Unknown Artist',
+    // Never infer artist from an ambiguous filename.
+    artist: '',
 
-    album: 'Single',
+    // Never invent album.
+    album: '',
   };
 }
 
+// ============================================================
+// MISSING METADATA DETECTION
+// ============================================================
 
-/* =========================================================
-   EMBEDDED METADATA EXTRACTION
-   ========================================================= */
+export function detectMissingMetadata(metadata = {}) {
+  const fields = [
+    'title',
+    'artist',
+    'album',
+    'genre',
+    'year',
+    'duration',
+  ];
+
+  return fields.filter(field => {
+    const value = metadata[field];
+
+    return (
+      value === undefined ||
+      value === null ||
+      String(value).trim() === ''
+    );
+  });
+}
+
+// ============================================================
+// EMBEDDED METADATA EXTRACTION
+// ============================================================
 
 export async function readEmbeddedMetadata(file) {
   if (!file) {
@@ -356,52 +486,47 @@ export async function readEmbeddedMetadata(file) {
   }
 
   try {
-    const metadata = await parseBlob(
-      file,
-      {
-        duration: true,
-        skipCovers: false,
-      }
-    );
+    const { parseBlob, selectCover } = await import('music-metadata');
+    const metadata = await parseBlob(file, {
+      duration: true,
+      skipCovers: false,
+    });
 
-    const common =
-      metadata?.common || {};
+    const common = metadata?.common || {};
+    const format = metadata?.format || {};
 
-    const format =
-      metadata?.format || {};
+    // --------------------------------------------------------
+    // ARTWORK
+    // --------------------------------------------------------
 
-    /* -------------------------
-       ARTWORK
-       ------------------------- */
+    const pictures = Array.isArray(common.picture)
+      ? common.picture.filter(
+        picture =>
+          picture &&
+          picture.data &&
+          picture.data.length > 0
+      )
+      : [];
 
-    const pictures =
-      Array.isArray(common.picture)
-        ? common.picture
-        : [];
+    // Never call selectCover() with an empty array.
+    const cover = pictures.length > 0
+      ? selectCover(pictures)
+      : null;
+      
+    const artworkData = cover?.data || null;
 
-    const cover =
-      selectCover(pictures);
+    const artworkMimeType = cover?.format || '';
 
-    const artworkData =
-      cover?.data || null;
+    const artworkSize = artworkData?.byteLength || 0;
 
-    const artworkMimeType =
-      cover?.format || '';
-
-    const artworkSize =
-      artworkData?.byteLength || 0;
-
-    const artworkType =
-      cover?.type ||
-      'Cover (front)';
+    const artworkType = cover?.type || 'Cover (front)';
 
     const thumbnailUrl =
-      artworkData &&
-      artworkMimeType
+      artworkData && artworkMimeType
         ? bytesToDataUrl(
-            artworkData,
-            artworkMimeType
-          )
+          artworkData,
+          artworkMimeType
+        )
         : '';
 
     const artworkWidth =
@@ -414,112 +539,94 @@ export async function readEmbeddedMetadata(file) {
         ? cover.height
         : 0;
 
-
-    /* -------------------------
-       TITLE
-       ------------------------- */
+    // --------------------------------------------------------
+    // TITLE
+    // --------------------------------------------------------
 
     const rawTitle =
       typeof common.title === 'string'
-        ? common.title.trim()
+        ? common.title
         : '';
 
+    // --------------------------------------------------------
+    // ARTIST
+    // --------------------------------------------------------
 
-    /* -------------------------
-       ARTIST
-       ------------------------- */
+    let rawArtist = '';
 
-    const rawArtist =
-      typeof common.artist === 'string'
-        ? common.artist.trim()
-        : Array.isArray(common.artists)
-          ? common.artists
-              .filter(Boolean)
-              .join(', ')
-          : '';
+    if (typeof common.artist === 'string') {
+      rawArtist = common.artist;
+    } else if (Array.isArray(common.artists)) {
+      rawArtist = common.artists
+        .filter(Boolean)
+        .join(', ');
+    }
 
-
-    /* -------------------------
-       ALBUM
-       ------------------------- */
+    // --------------------------------------------------------
+    // ALBUM
+    // --------------------------------------------------------
 
     const rawAlbum =
       typeof common.album === 'string'
-        ? common.album.trim()
+        ? common.album
         : '';
 
+    // --------------------------------------------------------
+    // GENRE
+    // --------------------------------------------------------
 
-    /* -------------------------
-       GENRE
-       ------------------------- */
+    const rawGenre = Array.isArray(common.genre)
+      ? common.genre[0] || ''
+      : typeof common.genre === 'string'
+        ? common.genre
+        : '';
 
-    const rawGenre =
-      Array.isArray(common.genre)
-        ? common.genre[0] || ''
-        : typeof common.genre === 'string'
-          ? common.genre
-          : '';
+    // --------------------------------------------------------
+    // CLEAN METADATA
+    // --------------------------------------------------------
 
+    const title = cleanTrackTitle(rawTitle);
 
-    /* -------------------------
-       CLEAN
-       ------------------------- */
+    const artist = cleanArtist(rawArtist);
 
-    const title =
-      cleanTrackTitle(rawTitle);
+    const album = cleanAlbum(rawAlbum);
 
-    const artist =
-      cleanArtist(rawArtist);
+    const genre = cleanGenre(rawGenre);
 
-    const album =
-      cleanAlbum(rawAlbum);
+    const year = cleanYear(
+      common.year || common.date
+    );
 
-    const genre =
-      cleanGenre(rawGenre);
+    const duration = formatDuration(
+      format.duration
+    );
 
-    const year =
-      cleanYear(common.year);
+    // --------------------------------------------------------
+    // FILENAME FALLBACK
+    // --------------------------------------------------------
 
-    const duration =
-      formatDuration(
-        format.duration
-      );
-
-
-    /* -------------------------
-       FILENAME FALLBACK
-       ------------------------- */
-
-    const filenameMetadata =
-      inferTrackMetadata(file);
+    const filenameMetadata = inferTrackMetadata(file);
 
     const finalTitle =
-      title ||
-      filenameMetadata.title;
+      title || filenameMetadata.title;
 
-    const finalArtist =
-      artist ||
-      filenameMetadata.artist;
+    // Artist and album must come from actual tags.
+    const finalArtist = artist;
 
-    const finalAlbum =
-      album ||
-      filenameMetadata.album;
+    const finalAlbum = album;
 
+    // --------------------------------------------------------
+    // FINAL RESULT
+    // --------------------------------------------------------
 
     return {
       ...emptyTrackMetadata,
 
-      title:
-        finalTitle ||
-        'Untitled Track',
+      title: finalTitle || 'Untitled Track',
 
-      artist:
-        finalArtist ||
-        'Unknown Artist',
+      artist: finalArtist,
 
-      album:
-        finalAlbum ||
-        'Single',
+      album: finalAlbum,
 
       genre,
 
@@ -529,11 +636,9 @@ export async function readEmbeddedMetadata(file) {
 
       thumbnailUrl,
 
-      hasArtwork:
-        Boolean(
-          artworkData &&
-          artworkData.length > 0
-        ),
+      hasArtwork: Boolean(
+        artworkData && artworkData.length > 0
+      ),
 
       artworkMimeType,
 
@@ -553,6 +658,7 @@ export async function readEmbeddedMetadata(file) {
       error
     );
 
+    // Parser failure: use filename only for title.
     return inferTrackMetadata(file);
   }
 }

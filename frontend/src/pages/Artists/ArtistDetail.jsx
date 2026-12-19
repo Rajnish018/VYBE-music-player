@@ -6,6 +6,7 @@ import {
 } from 'react';
 
 import {
+    useLocation,
     useNavigate,
     useParams,
 } from 'react-router-dom';
@@ -16,10 +17,12 @@ import Icon from '../../components/Icons';
 import CoverImage from '../../components/CoverImage';
 
 import publicArtistsApi from '../../api/publicArtistsApi';
+import { useAppStore } from '../../store/appStore';
 
 import {
     normalizeArtistName,
 } from '../../utils/artistUtils';
+import { buildAlbumRoute, getAlbumIdentity } from '../../utils/album';
 
 import './ArtistDetail.css';
 
@@ -101,37 +104,6 @@ function normalizeArtistCoverUrl(value) {
 }
 
 
-/*
- * Handle different response shapes returned by
- * the API.
- */
-function extractArtistsFromResponse(response) {
-    if (Array.isArray(response)) {
-        return response;
-    }
-
-    if (
-        Array.isArray(response?.artists)
-    ) {
-        return response.artists;
-    }
-
-    if (
-        Array.isArray(response?.data)
-    ) {
-        return response.data;
-    }
-
-    if (
-        Array.isArray(response?.data?.artists)
-    ) {
-        return response.data.artists;
-    }
-
-    return [];
-}
-
-
 function formatDuration(value) {
     const totalSeconds =
         Number(value) || 0;
@@ -175,6 +147,23 @@ function ArtistDetail({
     } = useParams();
 
     const navigate = useNavigate();
+    const location = useLocation();
+    const requestedName = useMemo(
+        () => decodeURIComponent(artistKey || '').trim(),
+        [artistKey]
+    );
+    const requestedNormalized = normalizeArtistName(requestedName);
+    const cachedArtistRecord = useAppStore(
+        (state) => state.artistDetailsByName[requestedNormalized]
+    );
+    const navigationArtist = location.state?.artist;
+    const matchingNavigationArtist = navigationArtist?.id &&
+        normalizeArtistName(navigationArtist.normalizedName || navigationArtist.name) === requestedNormalized
+        ? navigationArtist
+        : null;
+    const knownArtistRecord = cachedArtistRecord || matchingNavigationArtist;
+    const loadArtistByName = useAppStore((state) => state.loadArtistByName);
+    const loadArtistTracks = useAppStore((state) => state.loadArtistTracks);
 
 
     /* =====================================================
@@ -182,14 +171,35 @@ function ArtistDetail({
     ===================================================== */
 
     const [
-        artistRecord,
+        artistRecordState,
         setArtistRecord,
-    ] = useState(null);
+    ] = useState(knownArtistRecord || null);
+    const artistRecord = artistRecordState &&
+        normalizeArtistName(artistRecordState.normalizedName || artistRecordState.name) === requestedNormalized
+        ? artistRecordState
+        : knownArtistRecord || null;
+    const [resolvedArtistKey, setResolvedArtistKey] = useState(knownArtistRecord ? requestedNormalized : '');
+    const [artistRecordError, setArtistRecordError] = useState('');
+    const [loadedTrackArtistId, setLoadedTrackArtistId] = useState('');
+    const [trackLoadError, setTrackLoadError] = useState('');
+    const [retryVersion, setRetryVersion] = useState(0);
 
     const [
         artistRecordLoading,
         setArtistRecordLoading,
     ] = useState(true);
+    const [remoteTracks, setRemoteTracks] = useState([]);
+    const [artistStats, setArtistStats] = useState({ songCount: 0, albumCount: 0 });
+    const [nextTrackCursor, setNextTrackCursor] = useState('');
+    const [tracksLoading, setTracksLoading] = useState(false);
+    const [isFollowing, setIsFollowing] = useState(false);
+    const [followLoading, setFollowLoading] = useState(false);
+    const [followStatusLoading, setFollowStatusLoading] = useState(true);
+    const [followError, setFollowError] = useState('');
+    const [followStatusVersion, setFollowStatusVersion] = useState(0);
+    const followRequestRef = useRef(false);
+    const currentFollowTarget = useRef({ artistId: artistRecord?.id, token });
+    currentFollowTarget.current = { artistId: artistRecord?.id, token };
 
 
     /*
@@ -204,11 +214,20 @@ function ArtistDetail({
         let cancelled = false;
 
         async function loadArtistRecord() {
+            setArtistRecordError('');
             if (
                 !token ||
                 !artistKey
             ) {
                 setArtistRecord(null);
+                setResolvedArtistKey(requestedNormalized);
+                setArtistRecordLoading(false);
+                return;
+            }
+
+            if (knownArtistRecord) {
+                setArtistRecord(knownArtistRecord);
+                setResolvedArtistKey(requestedNormalized);
                 setArtistRecordLoading(false);
                 return;
             }
@@ -216,66 +235,7 @@ function ArtistDetail({
             setArtistRecordLoading(true);
 
             try {
-                const requestedName =
-                    decodeURIComponent(
-                        artistKey || ''
-                    ).trim();
-
-                const response =
-                    await publicArtistsApi.list(
-                        token,
-                        requestedName
-                    );
-
-                const apiArtists =
-                    extractArtistsFromResponse(
-                        response
-                    );
-
-                const requestedNormalized =
-                    normalizeArtistName(
-                        requestedName
-                    );
-
-                let found =
-                    apiArtists.find(
-                        (item) => {
-                            const itemName =
-                                typeof item?.name === 'string'
-                                    ? item.name
-                                    : '';
-
-                            const itemNormalized =
-                                typeof item?.normalizedName === 'string'
-                                    ? item.normalizedName
-                                    : normalizeArtistName(
-                                        itemName
-                                    );
-
-                            return (
-                                itemNormalized ===
-                                requestedNormalized
-                            );
-                        }
-                    );
-
-                /*
-                 * If the API search returned only a
-                 * partial result, try matching by name.
-                 */
-                if (!found) {
-                    found =
-                        apiArtists.find(
-                            (item) => {
-                                return (
-                                    normalizeArtistName(
-                                        item?.name || ''
-                                    ) ===
-                                    requestedNormalized
-                                );
-                            }
-                        );
-                }
+                const found = await loadArtistByName(requestedName);
 
                 if (!cancelled) {
                     setArtistRecord(
@@ -290,9 +250,11 @@ function ArtistDetail({
 
                 if (!cancelled) {
                     setArtistRecord(null);
+                    setArtistRecordError('Unable to load this artist. Please try again.');
                 }
             } finally {
                 if (!cancelled) {
+                    setResolvedArtistKey(requestedNormalized);
                     setArtistRecordLoading(false);
                 }
             }
@@ -306,7 +268,52 @@ function ArtistDetail({
     }, [
         token,
         artistKey,
+        requestedName,
+        knownArtistRecord,
+        loadArtistByName,
+        requestedNormalized,
+        retryVersion,
     ]);
+
+    useEffect(() => {
+        if (!token || !artistRecord?.id) return;
+        let cancelled = false;
+        setTracksLoading(true);
+        setTrackLoadError('');
+        setLoadedTrackArtistId('');
+        setRemoteTracks([]);
+        setArtistStats({ songCount: 0, albumCount: 0 });
+        setNextTrackCursor('');
+        loadArtistTracks(artistRecord.id, { force: retryVersion > 0 })
+            .then((data) => {
+                if (!cancelled) {
+                    setRemoteTracks(Array.isArray(data?.tracks) ? data.tracks : []);
+                    setNextTrackCursor(data?.nextCursor || '');
+                    setArtistStats({ songCount: Number(data?.songCount) || 0, albumCount: Number(data?.albumCount) || 0 });
+                    setLoadedTrackArtistId(artistRecord.id);
+                }
+            })
+            .catch(() => {
+                if (!cancelled) {
+                    setTrackLoadError('Unable to load this artist’s songs. Please try again.');
+                    setLoadedTrackArtistId(artistRecord.id);
+                }
+            })
+            .finally(() => { if (!cancelled) setTracksLoading(false); });
+        return () => { cancelled = true; };
+    }, [token, artistRecord?.id, loadArtistTracks, retryVersion]);
+
+    useEffect(() => {
+        if (!token || !artistRecord?.id) return;
+        let cancelled = false;
+        setFollowStatusLoading(true);
+        setFollowError('');
+        publicArtistsApi.followStatus(token, artistRecord.id)
+            .then((data) => { if (!cancelled) setIsFollowing(Boolean(data?.followed)); })
+            .catch(() => { if (!cancelled) setFollowError('Unable to check follow status.'); })
+            .finally(() => { if (!cancelled) setFollowStatusLoading(false); });
+        return () => { cancelled = true; };
+    }, [token, artistRecord?.id, followStatusVersion]);
 
 
     /* =====================================================
@@ -720,8 +727,7 @@ function ArtistDetail({
                         : '',
 
                 tracks:
-                    trackArtist?.tracks ||
-                    [],
+                    remoteTracks,
 
                 songCount:
                     trackArtist?.songCount ||
@@ -736,6 +742,7 @@ function ArtistDetail({
             artistRecord,
             trackArtist,
             artistKey,
+            remoteTracks,
         ]);
 
 
@@ -812,6 +819,17 @@ function ArtistDetail({
 
 
     function showMorePopularTracks() {
+        if (nextTrackCursor && !tracksLoading && artistRecord?.id) {
+            setTracksLoading(true);
+            loadArtistTracks(artistRecord.id, { cursor: nextTrackCursor })
+                .then((data) => {
+                    setRemoteTracks(Array.isArray(data?.tracks) ? data.tracks : []);
+                    setNextTrackCursor(data?.nextCursor || '');
+                    setArtistStats({ songCount: Number(data?.songCount) || 0, albumCount: Number(data?.albumCount) || 0 });
+                })
+                .finally(() => setTracksLoading(false));
+            return;
+        }
         setPopularVisibleCount(
             (current) =>
                 Math.min(
@@ -819,6 +837,32 @@ function ArtistDetail({
                     artistTracks.length
                 )
         );
+    }
+
+    async function toggleFollow() {
+        if (!artistRecord?.id || followRequestRef.current || followStatusLoading) return;
+        const target = artistRecord;
+        const requestToken = token;
+        followRequestRef.current = true;
+        setFollowLoading(true);
+        setFollowError('');
+        try {
+            const data = isFollowing
+                ? await publicArtistsApi.unfollow(requestToken, target.id)
+                : await publicArtistsApi.follow(requestToken, target.id);
+            const followed = Boolean(data.followed);
+            if (currentFollowTarget.current.token === requestToken) {
+                useAppStore.getState().updateArtistDiscovery(target, followed);
+                if (currentFollowTarget.current.artistId === target.id) setIsFollowing(followed);
+            }
+        } catch {
+            if (currentFollowTarget.current.token === requestToken && currentFollowTarget.current.artistId === target.id) {
+                setFollowError('Unable to update your follow. Please try again.');
+            }
+        } finally {
+            followRequestRef.current = false;
+            setFollowLoading(false);
+        }
     }
 
 
@@ -848,12 +892,7 @@ function ArtistDetail({
                         return;
                     }
 
-                    const key =
-                        albumName
-                            .normalize(
-                                'NFKC'
-                            )
-                            .toLocaleLowerCase();
+                    const key = getAlbumIdentity(track);
 
                     if (
                         !grouped.has(key)
@@ -888,6 +927,8 @@ function ArtistDetail({
                             name:
                                 first?.album ||
                                 'Unknown Album',
+
+                            albumId: first?.albumId || '',
 
                             year:
                                 first?.releaseYear ||
@@ -1008,39 +1049,47 @@ function ArtistDetail({
        ARTIST LOADING
     ===================================================== */
 
-    if (
-        artistRecordLoading &&
-        !artist
-    ) {
+    if ((!artistRecord && (artistRecordLoading || resolvedArtistKey !== requestedNormalized)) ||
+        (artistRecord && loadedTrackArtistId !== artistRecord.id)) {
+        return (
+            <section className="artist-detail-page" aria-busy="true">
+                <span className="artist-loading-status" role="status">Loading artist…</span>
+                <div className="artist-detail-back" aria-hidden="true">Artists</div>
+                <div className="artist-detail-hero artist-loading-hero">
+                    {artistRecord?.coverUrl && (
+                        <div className="artist-detail-hero-image">
+                            <CoverImage src={normalizeArtistCoverUrl(artistRecord.coverUrl)} token={token} />
+                        </div>
+                    )}
+                    <div className="artist-detail-hero-overlay" />
+                    <div className="artist-detail-hero-content">
+                        <span className="artist-detail-verified">Artist</span>
+                        {artistRecord?.name ? <h1>{artistRecord.name}</h1> : <span className="artist-loading-block artist-loading-name" />}
+                        <span className="artist-loading-block artist-loading-meta" />
+                    </div>
+                </div>
+                <div className="artist-loading-actions" aria-hidden="true">
+                    <span className="artist-loading-block artist-loading-circle" />
+                    <span className="artist-loading-block artist-loading-button" />
+                </div>
+                <div className="artist-loading-list" aria-hidden="true">
+                    <h2>Popular</h2>
+                    {[0, 1, 2].map((row) => <div className="artist-loading-row" key={row}>
+                        <span className="artist-loading-block artist-loading-cover" />
+                        <span className="artist-loading-block artist-loading-line" />
+                    </div>)}
+                </div>
+            </section>
+        );
+    }
+
+    if (artistRecordError || trackLoadError) {
         return (
             <section className="artist-detail-page">
-
-                <button
-                    type="button"
-                    className="artist-detail-back"
-                    onClick={() =>
-                        navigate(
-                            '/artists'
-                        )
-                    }
-                >
-                    <Icon name="arrow-left" />
-
-                    <span>
-                        Artists
-                    </span>
-                </button>
-
-                <div className="artist-detail-empty">
-
-                    <div
-                        className="artist-detail-loading"
-                    >
-                        Loading artist...
-                    </div>
-
+                <div className="artist-detail-empty" role="alert">
+                    <p>{artistRecordError || trackLoadError}</p>
+                    <button type="button" onClick={() => setRetryVersion((version) => version + 1)}>Try again</button>
                 </div>
-
             </section>
         );
     }
@@ -1050,7 +1099,7 @@ function ArtistDetail({
        ARTIST NOT FOUND
     ===================================================== */
 
-    if (!artist) {
+    if (!artistRecord || !artist) {
         return (
             <section className="artist-detail-page">
 
@@ -1184,18 +1233,18 @@ function ArtistDetail({
                     </h1>
 
                     <p>
-                        {artist.songCount}{' '}
+                        {artistStats.songCount || artistTracks.length}{' '}
 
-                        {artist.songCount ===
+                        {(artistStats.songCount || artistTracks.length) ===
                         1
                             ? 'song'
                             : 'songs'}
 
                         {' · '}
 
-                        {artist.albumCount}{' '}
+                        {artistStats.albumCount || albums.length}{' '}
 
-                        {artist.albumCount ===
+                        {(artistStats.albumCount || albums.length) ===
                         1
                             ? 'album'
                             : 'albums'}
@@ -1290,9 +1339,15 @@ function ArtistDetail({
                 <button
                     type="button"
                     className="artist-detail-follow"
+                    onClick={followError ? () => setFollowStatusVersion((value) => value + 1) : toggleFollow}
+                    disabled={followLoading || followStatusLoading}
+                    aria-pressed={isFollowing}
+                    title={isFollowing ? `Unfollow ${artist.name}` : `Follow ${artist.name}`}
                 >
-                    Follow
+                    {followStatusLoading ? 'Loading…' : followLoading ? 'Saving…' : followError ? 'Retry' : isFollowing ? 'Following' : 'Follow'}
                 </button>
+
+                {followError && <span role="alert">{followError}</span>}
 
 
                 <button
@@ -1547,20 +1602,23 @@ function ArtistDetail({
                                 (
                                     album
                                 ) => (
-                                    <button
-                                        type="button"
+                                    <article
+                                        role="button"
+                                        tabIndex={0}
                                         className="artist-album-card"
                                         key={
                                             album.key
                                         }
                                         onClick={() => {
 
-                                            navigate(
-                                                `/albums/${encodeURIComponent(
-                                                    album.key
-                                                )}`
-                                            );
+                                            navigate(buildAlbumRoute(album.name, artist.id || '', album.albumId));
 
+                                        }}
+                                        onKeyDown={(event) => {
+                                            if (event.key === 'Enter' || event.key === ' ') {
+                                                event.preventDefault();
+                                                navigate(buildAlbumRoute(album.name, artist.id || '', album.albumId));
+                                            }
                                         }}
                                     >
 
@@ -1597,7 +1655,24 @@ function ArtistDetail({
                                             Album
                                         </span>
 
-                                    </button>
+                                        <button
+                                            type="button"
+                                            className="artist-album-play"
+                                            aria-label={`${album.tracks.some((track) => String(track.id) === String(activeTrack?.id)) && isPlaying ? 'Pause' : 'Play'} ${album.name}`}
+                                            onClick={(event) => {
+                                                event.stopPropagation();
+                                                const activeInAlbum = album.tracks.some((track) => String(track.id) === String(activeTrack?.id));
+                                                if (activeInAlbum && isPlaying) {
+                                                    onTogglePlayback?.();
+                                                } else if (album.tracks[0]) {
+                                                    onSelectTrack?.(album.tracks[0].id, album.tracks, true);
+                                                }
+                                            }}
+                                        >
+                                            <Icon name={album.tracks.some((track) => String(track.id) === String(activeTrack?.id)) && isPlaying ? 'pause' : 'play'} />
+                                        </button>
+
+                                    </article>
                                 )
                             )}
 
@@ -1661,9 +1736,9 @@ function ArtistDetail({
                             </p>
                         ) : (
                             <p>
-                                {artist.songCount}{' '}
+                                {artistStats.songCount || artistTracks.length}{' '}
 
-                                {artist.songCount ===
+                                {(artistStats.songCount || artistTracks.length) ===
                                 1
                                     ? 'song'
                                     : 'songs'}
@@ -1671,12 +1746,12 @@ function ArtistDetail({
                                 {' '}in your
                                 library
 
-                                {artist.albumCount >
+                                {(artistStats.albumCount || albums.length) >
                                 0
                                     ? ` across ${
-                                        artist.albumCount
+                                        artistStats.albumCount || albums.length
                                     } ${
-                                        artist.albumCount ===
+                                        (artistStats.albumCount || albums.length) ===
                                         1
                                             ? 'album'
                                             : 'albums'

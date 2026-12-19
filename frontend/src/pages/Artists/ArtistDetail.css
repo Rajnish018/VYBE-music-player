@@ -7,6 +7,48 @@
   padding-bottom: 160px;
 }
 
+.artist-loading-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.artist-loading-hero {
+  background: linear-gradient(145deg, #262a2d, #151719);
+}
+
+.artist-loading-block {
+  display: block;
+  border-radius: 6px;
+  background: linear-gradient(100deg, #282c30 20%, #373b3e 40%, #282c30 60%);
+  background-size: 200% 100%;
+  animation: artist-loading-shimmer 1.6s ease-in-out infinite;
+}
+
+.artist-loading-name { width: min(360px, 70%); height: 56px; margin: 12px 0; }
+.artist-loading-meta { width: 130px; height: 12px; margin-top: 14px; }
+.artist-loading-actions { display: flex; align-items: center; gap: 14px; margin: 18px 0 28px; }
+.artist-loading-circle { width: 44px; height: 44px; border-radius: 50%; }
+.artist-loading-button { width: 78px; height: 30px; border-radius: 18px; }
+.artist-loading-list h2 { margin-bottom: 18px; font-size: 20px; }
+.artist-loading-row { display: flex; align-items: center; gap: 14px; margin: 14px 0; }
+.artist-loading-cover { width: 38px; height: 38px; flex-shrink: 0; }
+.artist-loading-line { width: min(220px, 50%); height: 13px; }
+
+@keyframes artist-loading-shimmer {
+  to { background-position: -200% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .artist-loading-block { animation: none; }
+}
+
 /* =========================================================
    BACK
 ========================================================= */
@@ -723,6 +765,19 @@
     );
 
   font-size: 12px;
+}
+
+.artist-album-play {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-top: 8px;
+  border: 0;
+  border-radius: 50%;
+  color: var(--text-primary, #fff);
+  background: var(--accent, #7c3aed);
+  cursor: pointer;
 }
 
 .artist-no-content {

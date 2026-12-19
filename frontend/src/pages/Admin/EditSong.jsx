@@ -6,6 +6,11 @@ import {
 
 import Icon from '../../components/Icons';
 import CoverImage from '../../components/CoverImage';
+import {
+  clearUploadIdempotencyKey,
+  getUploadIdempotencyKey,
+} from '../../api/adminApi';
+import { useAppStore } from '../../store/appStore';
 
 import './EditSong.css';
 
@@ -667,6 +672,8 @@ function EditSong({
         result.track ||
         result.result?.track;
 
+      useAppStore.getState().invalidateCatalogData();
+
       if (!updatedTrack) {
         throw new Error(
           'The server did not return the updated song.',
@@ -809,6 +816,8 @@ function EditSong({
         audioFile,
         audioFile.name,
       );
+      const idempotencyKey =
+        getUploadIdempotencyKey(body);
 
       const response =
         await fetch(
@@ -819,6 +828,8 @@ function EditSong({
             headers: {
               Authorization:
                 `Bearer ${token}`,
+              'Idempotency-Key':
+                idempotencyKey,
             },
 
             body,
@@ -855,10 +866,13 @@ function EditSong({
 
       const result =
         await response.json();
+      clearUploadIdempotencyKey(body);
 
       const updatedTrack =
         result.track ||
         result.result?.track;
+
+      useAppStore.getState().invalidateCatalogData();
 
       if (updatedTrack) {
         const updatedForm =
@@ -993,6 +1007,8 @@ function EditSong({
         coverFile,
         coverFile.name,
       );
+      const idempotencyKey =
+        getUploadIdempotencyKey(body);
 
       const response =
         await fetch(
@@ -1003,6 +1019,8 @@ function EditSong({
             headers: {
               Authorization:
                 `Bearer ${token}`,
+              'Idempotency-Key':
+                idempotencyKey,
             },
 
             body,
@@ -1028,6 +1046,9 @@ function EditSong({
 
       const result =
         await response.json();
+      clearUploadIdempotencyKey(body);
+
+      useAppStore.getState().invalidateCatalogData();
 
       const updatedTrack =
         result.track || {
@@ -1121,6 +1142,8 @@ function EditSong({
 
       const result =
         await response.json();
+
+      useAppStore.getState().invalidateCatalogData();
 
       const updatedTrack =
         result.track || {
@@ -1221,6 +1244,8 @@ function EditSong({
               item.id !== track.id,
           ),
       );
+
+      useAppStore.getState().invalidateCatalogData();
 
       onBack?.();
     } catch (error) {

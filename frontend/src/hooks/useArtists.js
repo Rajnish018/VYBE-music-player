@@ -5,6 +5,7 @@ import {
 } from 'react';
 
 import artistsApi from '../api/artistsApi.js';
+import { useAppStore } from '../store/appStore';
 
 export function useArtists(token) {
   const [artists, setArtists] = useState([]);
@@ -140,6 +141,8 @@ export function useArtists(token) {
 
         const artist =
           data?.artist || null;
+
+        useAppStore.getState().invalidateArtists(artist);
 
         if (artist) {
           setArtists(
@@ -294,6 +297,8 @@ export function useArtists(token) {
         const updatedArtist =
           data?.artist || null;
 
+        useAppStore.getState().invalidateArtists(updatedArtist || { id });
+
         if (updatedArtist) {
           setArtists(
             (current) =>
@@ -371,6 +376,7 @@ export function useArtists(token) {
           token,
           id,
         );
+        useAppStore.getState().invalidateArtists({ id });
 
         /*
          * Remove immediately from local

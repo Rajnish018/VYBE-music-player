@@ -1,14 +1,44 @@
-import { useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 
-import {
-  handleAdminFileChange as handleAdminFileChangeHandler,
-  uploadTrack as uploadTrackHandler,
-} from '../handlers/uploadHandlers';
-
-import {
-  emptyTrackMetadata,
-} from '../utils/metadata';
 import { useAppStore } from '../store/appStore';
+
+import {
+  prepareBulkUploadItem,
+  uploadBulkTrack,
+} from '../handlers/bulkUploadHandlers';
+
+// Generate a unique ID for each selected song.
+function createId() {
+  return (
+    globalThis.crypto?.randomUUID?.() ||
+    `upload-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  );
+}
+
+// Check whether a song has the required metadata.
+function hasRequiredMetadata(metadata = {}) {
+  const title = String(metadata.title || '').trim();
+  const artist = String(metadata.artist || '').trim();
+  const duration = String(metadata.duration || '').trim();
+
+  const validTitle =
+    title.length > 0 &&
+    title.toLowerCase() !== 'untitled track';
+
+  const validArtist =
+    artist.length > 0 &&
+    artist.toLowerCase() !== 'unknown artist';
+
+  const parts = duration.split(':');
+
+  const validDuration =
+    parts.length === 2 &&
+    parts.every((part) => /^\d+$/.test(part)) &&
+    Number(parts[1]) < 60 &&
+    Number(parts[0]) * 60 + Number(parts[1]) > 0;
+
+  return validTitle && validArtist && validDuration;
+}
 
 export function useAdmin({
   token,
@@ -16,76 +46,480 @@ export function useAdmin({
   logout,
 }) {
   const addTrack = useAppStore(
-    (state) => state.addTrack,
+    (state) => state.addTrack
   );
 
-  const [
-    uploadForm,
-    setUploadForm,
-  ] = useState(
-    emptyTrackMetadata,
-  );
+  // ============================================================
+  // BULK UPLOAD STATE
+  // ============================================================
 
-  const [
-    uploadFile,
-    setUploadFile,
-  ] = useState(null);
+  const [queue, setQueue] = useState([]);
 
-  const [
-    uploadState,
-    setUploadState,
-  ] = useState('');
+  const [uploadingAll, setUploadingAll] = useState(false);
 
-  const [
-    uploading,
-    setUploading,
-  ] = useState(false);
+  // Always hold the latest queue.
+  const queueRef = useRef(queue);
 
-  function handleAdminFileChange(
-    file,
-  ) {
-    /*
-     * Don't allow changing the upload while
-     * an upload is already running.
-     */
-    if (uploading) {
+  queueRef.current = queue;
+
+  // Prevent duplicate requests for the same queue item.
+  const activeUploadsRef = useRef(new Set());
+
+  // ============================================================
+  // UPDATE QUEUE ITEM
+  // ============================================================
+
+  const patchItem = useCallback((id, changes) => {
+    setQueue((current) =>
+      current.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              ...changes,
+            }
+          : item
+      )
+    );
+  }, []);
+
+  // ============================================================
+  // SELECT MULTIPLE SONGS
+  // ============================================================
+
+  const handleAdminFiles = useCallback((fileList) => {
+    const files = Array.from(fileList || []);
+
+    if (!files.length) {
       return;
     }
 
-    handleAdminFileChangeHandler({
-      file,
-      setUploadFile,
-      setUploadForm,
-      setUploadState,
-    });
-  }
+    console.log(
+      '[BULK UPLOAD] Selected files:',
+      files.map((file) => file.name)
+    );
 
-  function uploadTrack(event) {
-    return uploadTrackHandler({
-      event,
-      token,
-      uploadFile,
-      uploadForm,
-      uploading,
-      setUploading,
-      setUploadState,
-      setUploadForm,
-      setUploadFile,
-      refreshLibrary,
-      onTrackUploaded: addTrack,
-      logout,
+    const newItems = files.map((file) => ({
+      id: createId(),
+
+      file,
+
+      metadata: {
+        title: '',
+        artist: '',
+        album: '',
+        genre: '',
+        year: '',
+        duration: '',
+
+        thumbnailUrl: '',
+        hasArtwork: false,
+
+        artworkFile: null,
+        artworkMimeType: '',
+        artworkSize: 0,
+        artworkType: '',
+        artworkWidth: 0,
+        artworkHeight: 0,
+      },
+
+      metadataStatus: 'DETECTING',
+
+      uploadStatus: 'PENDING',
+
+      progress: 0,
+
+      errors: [],
+    }));
+
+    // Add all files immediately to the queue.
+    setQueue((current) => [
+      ...current,
+      ...newItems,
+    ]);
+
+    // Detect metadata independently for every file.
+    newItems.forEach(async (item) => {
+      try {
+        const result = await prepareBulkUploadItem(
+          item.file
+        );
+
+        setQueue((current) =>
+          current.map((queued) => {
+            if (queued.id !== item.id) {
+              return queued;
+            }
+
+            const metadata = {
+              ...queued.metadata,
+              ...result.metadata,
+            };
+
+            const ready = hasRequiredMetadata(metadata);
+
+            return {
+              ...queued,
+
+              metadata,
+
+              metadataStatus: ready
+                ? 'READY'
+                : 'NEEDS_REVIEW',
+
+              errors: ready
+                ? []
+                : [
+                    'Please review the title, artist and duration.',
+                  ],
+            };
+          })
+        );
+      } catch (error) {
+        console.error(
+          '[BULK UPLOAD] Metadata detection failed:',
+          item.file.name,
+          error
+        );
+
+        patchItem(item.id, {
+          metadataStatus: 'NEEDS_REVIEW',
+
+          errors: [
+            error?.message ||
+              'Unable to detect song metadata.',
+          ],
+        });
+      }
     });
-  }
+  }, [patchItem]);
+
+  // ============================================================
+  // EDIT SONG METADATA
+  // ============================================================
+
+  const updateMetadata = useCallback((id, changes) => {
+    setQueue((current) =>
+      current.map((item) => {
+        if (item.id !== id) {
+          return item;
+        }
+
+        if (
+          item.uploadStatus === 'UPLOADING' ||
+          item.uploadStatus === 'UPLOADED'
+        ) {
+          return item;
+        }
+
+        const metadata = {
+          ...item.metadata,
+          ...changes,
+        };
+
+        const ready = hasRequiredMetadata(metadata);
+
+        return {
+          ...item,
+
+          metadata,
+
+          metadataStatus: ready
+            ? 'READY'
+            : 'NEEDS_REVIEW',
+
+          uploadStatus:
+            item.uploadStatus === 'NEEDS_REVIEW'
+              ? 'PENDING'
+              : item.uploadStatus,
+
+          errors: ready
+            ? []
+            : [
+                'Title, artist and a valid duration are required.',
+              ],
+        };
+      })
+    );
+  }, []);
+
+  // ============================================================
+  // REMOVE SONG FROM QUEUE
+  // ============================================================
+
+  const removeQueueItem = useCallback((id) => {
+    if (activeUploadsRef.current.has(id)) {
+      return;
+    }
+
+    setQueue((current) =>
+      current.filter((item) => item.id !== id)
+    );
+  }, []);
+
+  // ============================================================
+  // UPLOAD INDIVIDUAL SONG
+  // ============================================================
+
+  const uploadOne = useCallback(
+    async (id) => {
+      if (activeUploadsRef.current.has(id)) {
+        return;
+      }
+
+      const item = queueRef.current.find(
+        (entry) => entry.id === id
+      );
+
+      if (!item) {
+        return;
+      }
+
+      if (
+        item.uploadStatus === 'UPLOADING' ||
+        item.uploadStatus === 'UPLOADED' ||
+        item.uploadStatus === 'DUPLICATE'
+      ) {
+        return;
+      }
+
+      if (item.metadataStatus === 'DETECTING') {
+        return;
+      }
+
+      if (!hasRequiredMetadata(item.metadata)) {
+        patchItem(id, {
+          metadataStatus: 'NEEDS_REVIEW',
+
+          uploadStatus: 'NEEDS_REVIEW',
+
+          errors: [
+            'Please enter a valid title, artist and duration.',
+          ],
+        });
+
+        return;
+      }
+
+      activeUploadsRef.current.add(id);
+
+      patchItem(id, {
+        uploadStatus: 'UPLOADING',
+        progress: 0,
+        errors: [],
+      });
+
+      try {
+        console.log(
+          '[BULK UPLOAD] Uploading:',
+          item.file.name
+        );
+
+        const result = await uploadBulkTrack({
+          item,
+          token,
+        });
+
+        if (result?.track) {
+          addTrack?.(result.track);
+        } else {
+          await refreshLibrary?.();
+        }
+
+        useAppStore
+          .getState()
+          .invalidateCatalogData?.();
+
+        patchItem(id, {
+          uploadStatus: 'UPLOADED',
+
+          progress: 100,
+
+          errors: [],
+
+          uploadedTrack: result?.track || null,
+        });
+
+        console.log(
+          '[BULK UPLOAD] Upload completed:',
+          item.file.name
+        );
+      } catch (error) {
+        console.error(
+          '[BULK UPLOAD] Upload failed:',
+          item.file.name,
+          error
+        );
+
+        if (error?.status === 401) {
+          patchItem(id, {
+            uploadStatus: 'FAILED',
+
+            errors: [
+              'Your session has expired.',
+            ],
+          });
+
+          logout?.();
+
+          return;
+        }
+
+        if (
+          error?.status === 409 &&
+          error?.code === 'DUPLICATE_TRACK'
+        ) {
+          patchItem(id, {
+            uploadStatus: 'DUPLICATE',
+
+            errors: [
+              'This song already exists in your library.',
+            ],
+          });
+
+          return;
+        }
+
+        patchItem(id, {
+          uploadStatus: 'FAILED',
+
+          errors: [
+            error?.message ||
+              'Upload failed. Please try again.',
+          ],
+        });
+      } finally {
+        activeUploadsRef.current.delete(id);
+      }
+    },
+    [
+      token,
+      addTrack,
+      refreshLibrary,
+      logout,
+      patchItem,
+    ]
+  );
+
+  // ============================================================
+  // UPLOAD ALL SONGS
+  // ============================================================
+
+  const uploadAll = useCallback(async () => {
+    if (uploadingAll) {
+      return;
+    }
+
+    const pendingIds = queueRef.current
+      .filter(
+        (item) =>
+          item.metadataStatus === 'READY' &&
+          ['PENDING', 'FAILED'].includes(
+            item.uploadStatus
+          )
+      )
+      .map((item) => item.id);
+
+    if (!pendingIds.length) {
+      return;
+    }
+
+    setUploadingAll(true);
+
+    try {
+      let cursor = 0;
+
+      // Maximum two concurrent uploads.
+      const worker = async () => {
+        while (cursor < pendingIds.length) {
+          const id = pendingIds[cursor];
+
+          cursor += 1;
+
+          await uploadOne(id);
+        }
+      };
+
+      await Promise.all([
+        worker(),
+        worker(),
+      ]);
+    } finally {
+      setUploadingAll(false);
+    }
+  }, [uploadOne, uploadingAll]);
+
+  // ============================================================
+  // CLEAR UPLOADED SONGS
+  // ============================================================
+
+  const clearCompleted = useCallback(() => {
+    setQueue((current) =>
+      current.filter(
+        (item) => item.uploadStatus !== 'UPLOADED'
+      )
+    );
+  }, []);
+
+  // ============================================================
+  // UPLOAD STATISTICS
+  // ============================================================
+
+  const stats = {
+    total: queue.length,
+
+    detecting: queue.filter(
+      (item) => item.metadataStatus === 'DETECTING'
+    ).length,
+
+    ready: queue.filter(
+      (item) =>
+        item.metadataStatus === 'READY' &&
+        ['PENDING', 'FAILED'].includes(
+          item.uploadStatus
+        )
+    ).length,
+
+    review: queue.filter(
+      (item) =>
+        item.metadataStatus === 'NEEDS_REVIEW'
+    ).length,
+
+    uploading: queue.filter(
+      (item) => item.uploadStatus === 'UPLOADING'
+    ).length,
+
+    uploaded: queue.filter(
+      (item) => item.uploadStatus === 'UPLOADED'
+    ).length,
+
+    failed: queue.filter(
+      (item) => item.uploadStatus === 'FAILED'
+    ).length,
+
+    duplicate: queue.filter(
+      (item) => item.uploadStatus === 'DUPLICATE'
+    ).length,
+  };
+
+  // ============================================================
+  // RETURN
+  // ============================================================
 
   return {
-    uploadForm,
-    uploadFile,
-    uploadState,
-    uploading,
+    queue,
+    stats,
+    uploadingAll,
 
-    setUploadForm,
+    handleAdminFiles,
 
-    handleAdminFileChange,
-    uploadTrack,
+    updateMetadata,
+
+    removeQueueItem,
+
+    uploadOne,
+
+    uploadAll,
+
+    clearCompleted,
   };
 }

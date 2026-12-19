@@ -1,4 +1,9 @@
 import { adminApi } from '../api';
+import {
+  clearUploadIdempotencyKey,
+  getUploadIdempotencyKey,
+} from '../api/adminApi';
+import { useAppStore } from '../store/appStore';
 
 import {
   emptyTrackMetadata,
@@ -538,11 +543,18 @@ export async function uploadTrack({
    */
 
   try {
+    const idempotencyKey =
+      getUploadIdempotencyKey(formData);
     const result =
       await adminApi.uploadTrack(
         formData,
         token,
+        undefined,
+        idempotencyKey,
       );
+    clearUploadIdempotencyKey(formData);
+
+    useAppStore.getState().invalidateCatalogData();
 
     /*
      * Add returned track immediately.

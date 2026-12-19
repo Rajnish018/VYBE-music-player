@@ -899,6 +899,246 @@ h1 {
   background: var(--accent);
   color: #17120a;
 }
+/* Search input clear button */
+.discover-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.discover-search input {
+  width: 100%;
+  padding-right: 2.25rem;
+}
+
+.search-clear-btn {
+  position: absolute;
+  right: 0.65rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: none;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: inherit;
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.search-clear-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+/* Suggested search chips */
+.discover-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+  margin-bottom: 1.25rem;
+}
+
+.suggestions-label {
+  font-size: 0.85rem;
+  opacity: 0.7;
+  margin-right: 0.25rem;
+}
+
+.suggestion-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.suggestion-chip {
+  padding: 0.35rem 0.85rem;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  color: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.suggestion-chip:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+/* YouTube-style result cards for Discover only. */
+.youtube-thumbnail-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 24px 16px;
+  padding: 12px 0 28px;
+}
+
+.youtube-thumbnail-card {
+  display: grid;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.youtube-thumbnail-image {
+  position: relative;
+  display: block;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--surface-strong);
+}
+
+.youtube-thumbnail-image img,
+.youtube-thumbnail-image .cover-fallback {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.youtube-thumbnail-image .cover-fallback {
+  display: grid;
+  place-items: center;
+}
+
+.youtube-thumbnail-duration {
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  padding: 3px 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.82);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.youtube-thumbnail-play {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.3);
+  color: #fff;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.youtube-thumbnail-play .icon {
+  width: 42px;
+  height: 42px;
+  padding: 10px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.78);
+}
+
+.youtube-thumbnail-card:hover .youtube-thumbnail-play,
+.youtube-thumbnail-card:focus-visible .youtube-thumbnail-play {
+  opacity: 1;
+}
+
+.youtube-thumbnail-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 10px;
+}
+
+.youtube-thumbnail-copy {
+  display: grid;
+  gap: 4px;
+  padding: 10px 4px 0;
+}
+
+.youtube-thumbnail-copy strong,
+.youtube-thumbnail-copy small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.youtube-thumbnail-copy strong {
+  font-size: 0.92rem;
+  line-height: 1.3;
+}
+
+.youtube-thumbnail-copy small {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.youtube-thumbnail-skeleton {
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 24px 16px;
+}
+
+.youtube-thumbnail-skeleton span {
+  height: auto;
+  aspect-ratio: 16 / 9;
+}
+
+.youtube-load-more {
+  grid-column: 1 / -1;
+  min-height: 44px;
+  padding: 12px;
+  color: var(--muted);
+  font-size: 0.82rem;
+  text-align: center;
+}
+
+@media (max-width: 1080px) {
+  .youtube-thumbnail-grid,
+  .youtube-thumbnail-skeleton {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .youtube-thumbnail-grid,
+  .youtube-thumbnail-skeleton {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .youtube-thumbnail-grid,
+  .youtube-thumbnail-skeleton {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px 10px;
+  }
+}
+
+/* Error state retry button */
+.error-state {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.retry-btn {
+  padding: 0.35rem 0.85rem;
+  border-radius: 0.4rem;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  font-size: 0.85rem;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.retry-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
 
 /* =========================================================
    TRACKS
@@ -2731,4 +2971,47 @@ h1 {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* TrackList delete action: only rendered when showDelete and onRemoveTrack are provided. */
+.track-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+
+.track-action.delete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  color: #929292;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  transition: color .18s ease, background .18s ease;
+}
+
+.track-action.delete:hover:not(:disabled) {
+  color: #ff7777;
+  background: rgba(255, 90, 90, .10);
+}
+
+.track-action.delete:disabled {
+  opacity: .55;
+  cursor: wait;
+}
+
+.track-action-spinner {
+  animation: track-action-spin .8s linear infinite;
+}
+
+@keyframes track-action-spin {
+  to { transform: rotate(360deg); }
 }

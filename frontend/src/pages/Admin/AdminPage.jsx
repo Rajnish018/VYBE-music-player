@@ -3,13 +3,15 @@ import AdminDashboard from './AdminDashboard';
 function AdminPage({ admin, tracks }) {
   return (
     <AdminDashboard
-      form={admin.uploadForm}
-      state={admin.uploadState}
-      fileName={admin.uploadFile?.name || ''}
-      uploading={admin.uploading}
-      onChange={admin.setUploadForm}
-      onFileChange={admin.handleAdminFileChange}
-      onSubmit={admin.uploadTrack}
+      queue={admin.queue}
+      stats={admin.stats}
+      uploadingAll={admin.uploadingAll}
+      onSelectFiles={admin.handleAdminFiles}
+      onUpdateMetadata={admin.updateMetadata}
+      onRemove={admin.removeQueueItem}
+      onUploadSong={admin.uploadOne}
+      onUploadAll={admin.uploadAll}
+      onClearCompleted={admin.clearCompleted}
       tracks={tracks}
     />
   );

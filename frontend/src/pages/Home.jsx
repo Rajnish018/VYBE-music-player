@@ -1,14 +1,29 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import Icon from '../components/Icons';
 import CoverImage from '../components/CoverImage';
 import TrackList from '../components/TrackList';
+import HeroSection from '../pages/hero';
+import QuickAccessSection from '../components/QuickAccessSection';
 
-import { getArtistGroups } from '../utils/artistUtils';
-import publicArtistsApi from '../api/publicArtistsApi';
+import { buildAlbumRoute } from '../utils/album';
+import { useAppStore } from '../store/appStore';
+import recommendationsApi from '../api/recommendationsApi';
 
 import './Hero.css';
+
+const EMPTY_ITEMS = Object.freeze([]);
+
+function deduplicateTracks(tracks) {
+  const seen = new Set();
+  return (Array.isArray(tracks) ? tracks : []).filter((track) => {
+    const key = String(track?.id || '').trim();
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 
 function Home({
   apiState,
@@ -20,147 +35,142 @@ function Home({
   onTogglePlayback,
   featuredTracks = [],
   recentlyPlayedTracks = [],
-  recentlyAddedTracks = [],
-  favoriteCount = 0,
   favoriteIds = [],
   onSelectTrack,
   onToggleFavorite,
   token,
 }) {
   const navigate = useNavigate();
-
-  /* =====================================================
-     DATABASE ARTISTS
-  ===================================================== */
-
-  const [databaseArtists, setDatabaseArtists] = useState([]);
-
+  const openArtist = (artist) => {
+    const key = artist?.normalizedName || artist?.name;
+    if (!key) return;
+    if (token && artist.id) {
+      void useAppStore.getState().loadArtistTracks(artist.id).catch(() => {});
+    }
+    navigate(`/artists/${encodeURIComponent(key)}`, { state: { artist } });
+  };
+  const safeFeaturedTracks = Array.isArray(featuredTracks) ? featuredTracks : EMPTY_ITEMS;
+  const safeRecentlyPlayedTracks = Array.isArray(recentlyPlayedTracks) ? recentlyPlayedTracks : EMPTY_ITEMS;
+  const [trackMode, setTrackMode] = useState('personalized');
+  const [manualSeedTrack, setManualSeedTrack] = useState(null);
+  const [dailyMix, setDailyMix] = useState({ tracks: [], loading: false, loaded: false, error: '' });
+  const dailyMixPending = useRef(false);
+  const dailyMixSession = useRef(token);
   useEffect(() => {
-    let cancelled = false;
-
-    async function loadArtists() {
-      try {
-        const data = await publicArtistsApi.list(token);
-
-        if (cancelled) {
-          return;
-        }
-
-        const artists = Array.isArray(data)
-          ? data
-          : Array.isArray(data?.artists)
-            ? data.artists
-            : [];
-
-        setDatabaseArtists(artists);
-      } catch (error) {
-        console.error(
-          'Failed to load public artists:',
-          error
-        );
-
-        if (!cancelled) {
-          setDatabaseArtists([]);
-        }
-      }
-    }
-
-    if (token) {
-      loadArtists();
-    } else {
-      setDatabaseArtists([]);
-    }
-
-    return () => {
-      cancelled = true;
-    };
+    dailyMixSession.current = token;
+    dailyMixPending.current = false;
+    setDailyMix({ tracks: [], loading: false, loaded: false, error: '' });
   }, [token]);
 
-  /* =====================================================
-     POPULAR ARTISTS
-  ===================================================== */
+  const loadDailyMix = async () => {
+    if (!token || dailyMixPending.current) return;
+    dailyMixPending.current = true;
+    setDailyMix((current) => ({ ...current, loading: true, error: '' }));
+    try {
+      const result = await recommendationsApi.dailyMix(token);
+      if (dailyMixSession.current === token) setDailyMix({ tracks: result.tracks || [], loading: false, loaded: true, error: '' });
+    } catch (error) {
+      if (dailyMixSession.current === token) setDailyMix((current) => ({ ...current, loading: false, error: error?.message || 'Unable to load Daily Mix.' }));
+    } finally {
+      if (dailyMixSession.current === token) dailyMixPending.current = false;
+    }
+  };
 
-  const popularArtists = useMemo(() => {
-    const groups = getArtistGroups(
-      featuredTracks
-    );
+  const recommendationCache = useAppStore((state) => state.recommendations);
+  const loadRecommendations = useAppStore((state) => state.loadRecommendations);
+  const loadDiscoveryRecommendations = useAppStore((state) => state.loadDiscoveryRecommendations);
+  const loadSimilarTracks = useAppStore((state) => state.loadSimilarTracks);
+  const refreshArtistDiscovery = useAppStore((state) => state.loadArtistDiscovery);
+  const artistDiscovery = useAppStore((state) => state.artistDiscovery);
 
-    if (!groups.length) {
-      return [];
+  const recommendations = useMemo(
+    () => deduplicateTracks(recommendationCache?.tracks),
+    [recommendationCache?.tracks],
+  );
+  const discoveryTracks = useMemo(
+    () => deduplicateTracks(recommendationCache?.discoveryTracks),
+    [recommendationCache?.discoveryTracks],
+  );
+  const similarTracks = useMemo(
+    () => deduplicateTracks(recommendationCache?.similarTracks),
+    [recommendationCache?.similarTracks],
+  );
+  const recommendedAlbums = useMemo(
+    () => (Array.isArray(recommendationCache?.albums) ? recommendationCache.albums : EMPTY_ITEMS),
+    [recommendationCache?.albums],
+  );
+  const recommendedArtists = useMemo(() => {
+    const seen = new Set();
+    return (Array.isArray(artistDiscovery?.recommended) ? artistDiscovery.recommended : []).filter((artist) => {
+      const key = String(artist?.normalizedName || artist?.name || artist?.id || '').trim().toLocaleLowerCase();
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }, [artistDiscovery?.recommended]);
+  const followedArtists = useMemo(
+    () => (Array.isArray(artistDiscovery?.following) ? artistDiscovery.following : EMPTY_ITEMS),
+    [artistDiscovery?.following],
+  );
+
+  const activeSeedCandidate = useMemo(() => {
+    if (manualSeedTrack?.id && manualSeedTrack?.source !== 'youtube') return manualSeedTrack;
+    if (activeTrack?.id && activeTrack?.source !== 'youtube') return activeTrack;
+    return safeRecentlyPlayedTracks.find((track) => track?.id && track?.source !== 'youtube') || null;
+  }, [manualSeedTrack, activeTrack, safeRecentlyPlayedTracks]);
+
+  const activeTracks = trackMode === 'discovery' ? discoveryTracks : recommendations;
+  const activeTracksLoading = trackMode === 'discovery'
+    ? recommendationCache.discoveryLoading
+    : recommendationCache.tracksLoading;
+  const activeTracksError = trackMode === 'discovery'
+    ? recommendationCache.discoveryError || ''
+    : recommendationCache.tracksError || '';
+  const recommendedAlbumsError = recommendationCache.albumsError || '';
+  const recommendedArtistsError = artistDiscovery.error || '';
+  const showSimilarTracks = Boolean(
+    activeSeedCandidate && (
+      recommendationCache.similarLoading ||
+      recommendationCache.similarError ||
+      similarTracks.length > 0 ||
+      recommendationCache.similarSeedTrack?.id === activeSeedCandidate.id
+    ),
+  );
+
+  useEffect(() => {
+    if (!token) return;
+    void loadRecommendations().catch((error) => console.warn('Failed to load recommendations:', error));
+    void refreshArtistDiscovery().catch((error) => console.warn('Failed to load artist recommendations:', error));
+  }, [token, loadRecommendations, refreshArtistDiscovery]);
+
+  useEffect(() => {
+    if (token && trackMode === 'discovery') {
+      void loadDiscoveryRecommendations().catch(() => {});
+    }
+  }, [token, trackMode, loadDiscoveryRecommendations, recommendationCache.discoveryLoadedAt]);
+
+  // Keep the related shelf tied to the song the listener actually starts.
+  // This deliberately keys off activeTrack rather than the last history item,
+  // so opening Home alone does not create an extra recommendation request.
+  useEffect(() => {
+    if (!token || !activeTrack?.id || activeTrack.source === 'youtube') return;
+    if (recommendationCache?.similarSeedTrack?.id === activeTrack.id) {
+      return;
     }
 
-    /*
-     * Create a lookup table from database artists.
-     *
-     * Example:
-     *
-     * "arijit singh" -> {
-     *   id,
-     *   name,
-     *   coverUrl,
-     *   description
-     * }
-     */
-    const artistMap = new Map();
-
-    databaseArtists.forEach((artist) => {
-      if (!artist?.name) {
-        return;
-      }
-
-      artistMap.set(
-        artist.name.trim().toLowerCase(),
-        artist
-      );
-    });
-
-    /*
-     * Merge track-based artists with database artists.
-     *
-     * Track data still determines which artists are
-     * popular. Database Artist data supplies the image.
-     */
-    return groups
-      .slice(0, 10)
-      .map((artist) => {
-        const artistName =
-          artist?.name ||
-          artist?.artist ||
-          '';
-
-        const databaseArtist =
-          artistMap.get(
-            artistName
-              .trim()
-              .toLowerCase()
-          );
-
-        return {
-          ...artist,
-
-          id:
-            databaseArtist?.id ||
-            artist?.id ||
-            artist?.key,
-
-          name:
-            databaseArtist?.name ||
-            artistName,
-
-          cover:
-            databaseArtist?.coverUrl ||
-            artist?.cover ||
-            '',
-
-          description:
-            databaseArtist?.description ||
-            '',
-        };
-      });
+    void loadSimilarTracks(activeTrack);
   }, [
-    featuredTracks,
-    databaseArtists,
+    token,
+    activeTrack,
+    loadSimilarTracks,
+    recommendationCache?.similarSeedTrack?.id,
   ]);
+
+  const handleFindSimilar = (track) => {
+    if (!track?.id || track?.source === 'youtube') return;
+    setManualSeedTrack(track);
+    void loadSimilarTracks(track);
+  };
 
   /* =====================================================
      RENDER
@@ -183,130 +193,55 @@ function Home({
           </h1>
         </div>
 
-        {apiState ? (
-          <div
-            className={`status-pill ${apiState.tone || ''
-              }`}
-          >
-            <span>
-              {apiState.label}
+        {dataError ? (
+          <div className="home-error-reload-wrap">
+            <button
+              type="button"
+              className="home-error-reload"
+              onClick={onRetry}
+              aria-label="Reload home data"
+              aria-describedby="home-error-tooltip"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <path d="M20 7v5h-5" />
+                <path d="M19 12a7 7 0 1 1-2-4.9L20 12" />
+              </svg>
+            </button>
+            <span
+              id="home-error-tooltip"
+              className="home-error-tooltip"
+              role="status"
+            >
+              {dataError}
             </span>
-
-            <small>
-              {apiState.detail}
-            </small>
+          </div>
+        ) : apiState ? (
+          <div className={`status-pill ${apiState.tone || ''}`}>
+            <span>{apiState.label}</span>
           </div>
         ) : null}
       </header>
 
+      {/* Dedicated hero: keeps playback/discovery presentation out of Home. */}
+      <HeroSection
+        activeTrack={activeTrack}
+        featuredTrack={safeFeaturedTracks[0] || null}
+        featuredTracks={safeFeaturedTracks}
+        isPlaying={isPlaying}
+        isLoading={isLoading}
+        onTogglePlayback={onTogglePlayback}
+        onSelectTrack={onSelectTrack}
+        token={token}
+      />
+
       {/* =====================================================
-          ERROR
+          QUICK ACCESS
       ===================================================== */}
-
-      {dataError ? (
-        <div className="error-state">
-          <span>
-            {dataError}
-          </span>
-
-          <button
-            type="button"
-            onClick={onRetry}
-          >
-            Retry
-          </button>
-        </div>
-      ) : null}
-
-      {/* =====================================================
-          HERO / NOW PLAYING
-      ===================================================== */}
-
-      {/* =====================================================
-    HERO / NOW PLAYING
-===================================================== */}
-
-      <section
-        className="hero-panel"
-        aria-label="Now playing"
-      >
-        {/* COVER */}
-        <div className="hero-cover-wrapper">
-          <CoverImage
-            className="hero-cover"
-            src={activeTrack?.thumbnailUrl}
-            token={token}
-          />
-        </div>
-
-        {/* TRACK INFORMATION */}
-        <div className="hero-copy">
-          <p className="eyebrow hero-now-playing">
-            Now Playing
-          </p>
-
-          <h2
-            className="hero-track-title"
-            title={
-              activeTrack?.title ||
-              'Nothing playing'
-            }
-          >
-            {activeTrack?.title ||
-              'Nothing playing'}
-          </h2>
-
-          <div className="hero-track-details">
-            <p
-              className="hero-track-artist"
-              title={
-                activeTrack?.artist ||
-                'Unknown artist'
-              }
-            >
-              {activeTrack?.artist ||
-                'Unknown artist'}
-            </p>
-
-            {activeTrack?.album ? (
-              <span className="hero-track-album">
-                {activeTrack.album}
-              </span>
-            ) : null}
-          </div>
-        </div>
-
-        {/* PLAY / PAUSE */}
-        <button
-          className={`hero-play ${isPlaying
-              ? 'hero-play-active'
-              : ''
-            } ${isLoading
-              ? 'hero-play-loading'
-              : ''
-            }`}
-          type="button"
-          onClick={onTogglePlayback}
-          aria-label={
-            isPlaying
-              ? 'Pause'
-              : 'Play'
-          }
-          title={
-            isPlaying
-              ? 'Pause'
-              : 'Play'
-          }
-        >
-          <Icon
-            name={
-              isPlaying
-                ? 'pause'
-                : 'play'
-            }
-          />
-        </button>
-      </section>
+      <QuickAccessSection />
 
       {/* =====================================================
           JUMP BACK IN / RECENTLY PLAYED
@@ -322,10 +257,10 @@ function Home({
           </h2>
         </div>
 
-        {recentlyPlayedTracks.length >
+        {safeRecentlyPlayedTracks.length >
           0 ? (
           <div className="jump-back-list">
-            {recentlyPlayedTracks.map(
+            {safeRecentlyPlayedTracks.map(
               (track) => {
                 const isActive =
                   activeTrack?.id ===
@@ -344,9 +279,9 @@ function Home({
                       : ''
                       }`}
                     onClick={() =>
-                      onSelectTrack(
+                      onSelectTrack?.(
                         track.id,
-                        recentlyPlayedTracks,
+                        safeRecentlyPlayedTracks,
                         true
                       )
                     }
@@ -424,113 +359,302 @@ function Home({
         )}
       </section>
 
+
+      {/* Recommended Albums — uses the same card layout as Jump Back In. */}
+      <section className="jump-back-section recommendation-shelf" aria-labelledby="recommended-albums-title">
+        <div className="jump-back-header">
+          <div>
+            <h2 id="recommended-albums-title">Recommended Albums</h2>
+            <p className="recommendation-section-copy">Albums from your playable catalog</p>
+          </div>
+          <button type="button" className="jump-back-show-all" onClick={() => navigate('/albums')}>
+            Browse albums
+          </button>
+        </div>
+
+        {recommendedAlbumsError ? (
+          <p className="recommendation-empty" role="status">{recommendedAlbumsError}</p>
+        ) : recommendationCache.albumsLoading && !recommendedAlbums.length ? (
+          <p className="recommendation-empty" role="status">Loading album recommendations…</p>
+        ) : recommendedAlbums.length ? (
+          <div className="jump-back-list recommendation-album-list">
+            {recommendedAlbums.map((album) => (
+              <button
+                className="jump-back-card recommendation-album-card"
+                type="button"
+                key={album.id}
+                onClick={() => navigate(buildAlbumRoute(album.key || album.name), {
+                  state: {
+                    albumId: album.albumId || album.id || '',
+                    albumArtist: album.artist,
+                    artistId: album.artistId || '',
+                    releaseYear: album.releaseYear || null,
+                  },
+                })}
+                aria-label={`Open album ${album.name}`}
+              >
+                <div className="jump-back-cover">
+                  <CoverImage src={album.thumbnailUrl} token={token} />
+                </div>
+                <div className="jump-back-info">
+                  <strong title={album.name}>{album.name}</strong>
+                  <span title={album.artist || 'Unknown artist'}>
+                    {album.artist || 'Unknown artist'}{album.releaseYear ? ` · ${album.releaseYear}` : ''}
+                  </span>
+                  {album.reason ? (
+                    <span className="recommendation-artist-meta" title={album.reason}>
+                      {album.reason}
+                    </span>
+                  ) : null}
+                </div>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <p className="recommendation-empty">Albums will appear when playable tracks have album metadata.</p>
+        )}
+      </section>
+
+      {/* Recommended Artists — reuses the Popular artists circular-card style. */}
+      <section className="popular-artists-section recommendation-artists-section" aria-labelledby="recommended-artists-title">
+        <div className="popular-artists-header">
+          <div>
+            <h2 id="recommended-artists-title">Recommended Artists</h2>
+            <p className="recommendation-section-copy">Artists connected to your listening</p>
+          </div>
+          <button type="button" className="popular-artists-show-all" onClick={() => navigate('/artists')}>
+            Browse artists
+          </button>
+        </div>
+
+        {recommendedArtistsError ? (
+          <p className="recommendation-empty" role="status">{recommendedArtistsError}</p>
+        ) : artistDiscovery.loading && !recommendedArtists.length ? (
+          <p className="recommendation-empty" role="status">Loading artist recommendations…</p>
+        ) : recommendedArtists.length ? (
+          <div className="popular-artists-list">
+            {recommendedArtists.map((artist) => (
+              <button
+                className="popular-artist-card recommendation-artist-card"
+                type="button"
+                key={artist.id}
+                onClick={() => openArtist(artist)}
+                aria-label={`Open artist ${artist.name}`}
+              >
+                <div className="popular-artist-image">
+                  {artist.coverUrl ? (
+                    <CoverImage src={artist.coverUrl} token={token} />
+                  ) : (
+                    <div className="popular-artist-placeholder"><Icon name="user" /></div>
+                  )}
+                  <span className="popular-artist-play" aria-hidden="true">
+                    <Icon name="play" />
+                  </span>
+                </div>
+                <div className="popular-artist-info">
+                  <strong title={artist.name}>{artist.name}</strong>
+                  <span className="recommendation-artist-meta" title={artist.reason || ''}>
+                    {artist.reason || `${artist.trackCount || 0} tracks · ${artist.albumCount || 0} albums`}
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <p className="recommendation-empty">Follow artists or play music to personalize artist recommendations.</p>
+        )}
+      </section>
+
+
+
       {/* =====================================================
-          POPULAR ARTISTS
+          MADE FOR YOU / FRESH DISCOVERY
       ===================================================== */}
 
-      <section
-        className="popular-artists-section"
-        aria-labelledby="popular-artists-title"
-      >
-        <div className="popular-artists-header">
-          <h2 id="popular-artists-title">
-            Popular artists
-          </h2>
+      <section className="home-recommendations" aria-labelledby="made-for-you-title">
+        <div className="recommendation-header-row">
+          <div className="library-header">
+            <div>
+              <h2 id="made-for-you-title">
+                {trackMode === 'discovery' ? 'Fresh discovery' : 'Made for you'}
+              </h2>
+              <p>
+                {activeTracksLoading
+                  ? 'Finding your next listen…'
+                  : trackMode === 'discovery'
+                    ? 'New picks beyond your recent queue'
+                    : 'Picked from your playable catalog'}
+              </p>
+            </div>
+          </div>
 
-          {popularArtists.length >
-            0 ? (
+          <div className="segmented-control" role="tablist" aria-label="Recommendation mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={trackMode === 'personalized'}
+              className={trackMode === 'personalized' ? 'active' : ''}
+              onClick={() => setTrackMode('personalized')}
+            >
+              For You
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={trackMode === 'discovery'}
+              className={trackMode === 'discovery' ? 'active' : ''}
+              onClick={() => setTrackMode('discovery')}
+            >
+              Fresh Discovery
+            </button>
+          </div>
+        </div>
+
+        {activeTracksError ? (
+          <p className="recommendation-empty" role="status">{activeTracksError}</p>
+        ) : (
+          <TrackList
+            tracks={activeTracks}
+            queueTracks={activeTracks}
+            activeTrack={activeTrack}
+            isPlaying={isPlaying}
+            favoriteIds={favoriteIds}
+            onSelectTrack={onSelectTrack}
+            onToggleFavorite={onToggleFavorite}
+            onFindSimilar={handleFindSimilar}
+            token={token}
+            showReasons
+            emptyTitle={activeTracksLoading ? 'Loading recommendations' : 'More music will appear here'}
+            emptyCopy="Play, save, or follow artists to personalize this section."
+          />
+        )}
+      </section>
+
+      {/* =====================================================
+          SIMILAR TRACKS (SEEDED RADIO)
+      ===================================================== */}
+
+      <section className="home-recommendations" aria-labelledby="daily-mix-title">
+        <div className="recommendation-header-row"><div><h2 id="daily-mix-title">Daily Mix</h2><p>For you, including artists you follow.</p></div>
+          <button type="button" className="popular-artists-show-all" onClick={loadDailyMix} disabled={dailyMix.loading}>{dailyMix.loading ? 'Loading…' : dailyMix.loaded ? 'Reload mix' : 'Load mix'}</button>
+        </div>
+        {dailyMix.error && <p role="alert">{dailyMix.error}</p>}
+        {dailyMix.loaded && <TrackList tracks={dailyMix.tracks} queueTracks={dailyMix.tracks} activeTrack={activeTrack} isPlaying={isPlaying} favoriteIds={favoriteIds} onSelectTrack={onSelectTrack} onToggleFavorite={onToggleFavorite} token={token} emptyTitle="No tracks in your mix yet" emptyCopy="Follow artists or add songs to your library." />}
+      </section>
+
+      {showSimilarTracks ? (
+        <section className="home-recommendations" aria-labelledby="similar-tracks-title">
+          <div className="recommendation-header-row">
+            <div className="library-header">
+              <div>
+                <h2 id="similar-tracks-title">
+                  More like “{activeSeedCandidate.title || 'this track'}”
+                </h2>
+                <p>
+                  {recommendationCache.similarLoading
+                    ? 'Finding similar tracks…'
+                    : `Similar to ${activeSeedCandidate.artist || 'the selected track'}`}
+                </p>
+              </div>
+            </div>
+            {manualSeedTrack ? (
+              <button
+                type="button"
+                className="popular-artists-show-all"
+                onClick={() => setManualSeedTrack(null)}
+              >
+                Follow now playing
+              </button>
+            ) : null}
+          </div>
+
+          {recommendationCache.similarError ? (
+            <p className="recommendation-empty" role="status">{recommendationCache.similarError}</p>
+          ) : (
+            <TrackList
+              tracks={similarTracks}
+              queueTracks={similarTracks}
+              activeTrack={activeTrack}
+              isPlaying={isPlaying}
+              favoriteIds={favoriteIds}
+              onSelectTrack={onSelectTrack}
+              onToggleFavorite={onToggleFavorite}
+              onFindSimilar={handleFindSimilar}
+              token={token}
+              showReasons
+              emptyTitle={recommendationCache.similarLoading ? 'Loading similar tracks' : 'No similar tracks yet'}
+              emptyCopy="More matching tracks will appear as the catalog grows."
+            />
+          )}
+        </section>
+      ) : null}
+
+      {/* =====================================================
+          FOLLOWED ARTISTS
+      ===================================================== */}
+
+      {followedArtists.length > 0 ? (
+        <section
+          className="popular-artists-section"
+          aria-labelledby="followed-artists-title"
+        >
+          <div className="popular-artists-header">
+            <h2 id="followed-artists-title">
+              Artists you follow
+            </h2>
+
             <button
               type="button"
               className="popular-artists-show-all"
-              onClick={() =>
-                navigate('/artists')
-              }
+              onClick={() => navigate('/artists')}
             >
               Show all
             </button>
-          ) : null}
-        </div>
-
-        {popularArtists.length >
-          0 ? (
-          <div className="popular-artists-list">
-            {popularArtists.map(
-              (artist) => {
-                /*
-                 * Prefer database artist id.
-                 *
-                 * If no DB artist exists, fall
-                 * back to the existing artist key.
-                 */
-                const artistRouteKey =
-                  artist.key ||
-                  artist.name;
-
-                return (
-                  <button
-                    type="button"
-                    key={
-                      artist.id ||
-                      artist.key ||
-                      artist.name
-                    }
-                    className="popular-artist-card"
-                    onClick={() =>
-                      navigate(
-                        `/artists/${encodeURIComponent(
-                          artistRouteKey
-                        )}`
-                      )
-                    }
-                  >
-                    {/* Artist image */}
-
-                    <div className="popular-artist-image">
-                      {artist.cover ? (
-                        <CoverImage
-                          src={
-                            artist.cover
-                          }
-                          token={token}
-                        />
-                      ) : (
-                        <div className="popular-artist-placeholder">
-                          <Icon name="user" />
-                        </div>
-                      )}
-
-                      <span
-                        className="popular-artist-play"
-                        aria-hidden="true"
-                      >
-                        <Icon name="play" />
-                      </span>
-                    </div>
-
-                    {/* Artist name */}
-
-                    <div className="popular-artist-info">
-                      <strong
-                        title={
-                          artist.name
-                        }
-                      >
-                        {artist.name}
-                      </strong>
-                    </div>
-                  </button>
-                );
-              }
-            )}
           </div>
-        ) : null}
-      </section>
+
+          <div className="popular-artists-list">
+            {followedArtists.slice(0, 10).map((artist) => {
+              const artistRouteKey = artist.normalizedName || artist.name;
+              return (
+                <button
+                  type="button"
+                  key={artist.id || artistRouteKey}
+                  className="popular-artist-card"
+                  onClick={() => openArtist(artist)}
+                >
+                  <div className="popular-artist-image">
+                    {artist.coverUrl ? (
+                      <CoverImage src={artist.coverUrl} token={token} />
+                    ) : (
+                      <div className="popular-artist-placeholder">
+                        <Icon name="user" />
+                      </div>
+                    )}
+
+                    <span className="popular-artist-play" aria-hidden="true">
+                      <Icon name="play" />
+                    </span>
+                  </div>
+
+                  <div className="popular-artist-info">
+                    <strong title={artist.name}>{artist.name}</strong>
+                    <span className="recommendation-artist-meta">
+                      {artist.trackCount || 0} tracks
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
+
 
       {/* =====================================================
           LIBRARY STATS
       ===================================================== */}
 
-      <section
+      {/* <section
         className="stat-grid"
         aria-label="Library summary"
       >
@@ -563,13 +687,13 @@ function Home({
             Recently added
           </small>
         </div>
-      </section>
+      </section> */}
 
       {/* =====================================================
           RECOMMENDED
       ===================================================== */}
 
-      <section
+      {/* <section
         className="library-header"
         aria-labelledby="recommended-title"
       >
@@ -587,9 +711,9 @@ function Home({
             ready to play
           </p>
         </div>
-      </section>
+      </section> */}
 
-      <TrackList
+      {/* <TrackList
         tracks={featuredTracks}
         queueTracks={featuredTracks}
         activeTrack={activeTrack}
@@ -604,7 +728,7 @@ function Home({
         token={token}
         emptyTitle="Your library is empty"
         emptyCopy="Upload an audio file from the admin panel to start listening."
-      />
+      /> */}
     </>
   );
 }

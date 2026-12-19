@@ -159,6 +159,39 @@
     transform 160ms ease;
 }
 
+.rendition-status-list {
+  display: grid;
+  gap: 5px;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.rendition-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rendition-empty {
+  color: var(--muted);
+}
+
+.rendition-action {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 700;
+}
+
+.rendition-action:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
 .song-library-card:hover {
   border-color: rgba(224, 179, 84, 0.24);
   background: var(--surface-strong);

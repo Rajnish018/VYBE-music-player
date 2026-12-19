@@ -5,6 +5,7 @@ import PlaybackSettings from './PlaybackSettings';
 import AppearanceSettings from './AppearanceSettings';
 import SecuritySettings from './SecuritySettings';
 import PageHeader from '../../components/PageHeader';
+import { usePlayer } from '../../context/usePlayer';
 
 function SettingsPage({
   user,
@@ -14,6 +15,8 @@ function SettingsPage({
   onThemeChange,
   onLogout,
 }) {
+  const player = usePlayer();
+
   return (
     <section className="settings-page">
       <PageHeader
@@ -28,6 +31,11 @@ function SettingsPage({
         <PlaybackSettings
           volume={volume}
           onVolumeChange={onVolumeChange}
+          sleepTimerMinutes={player.sleepTimerMinutes}
+          sleepTimerRemainingMs={player.sleepTimerRemainingMs}
+          onSleepTimerChange={(minutes) => (
+            minutes ? player.setSleepTimer(Number(minutes)) : player.clearSleepTimer()
+          )}
         />
 
         <AppearanceSettings

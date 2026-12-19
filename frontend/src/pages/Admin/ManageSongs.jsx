@@ -58,6 +58,11 @@ function ManageSongs({
   token,
   onTracksChange,
 }) {
+  const [adminTracks, setAdminTracks] = useState([]);
+  const [nextCursor, setNextCursor] = useState(null);
+  const [catalogTotal, setCatalogTotal] = useState(0);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState('');
   const [selectedId, setSelectedId] =
     useState(null);
 
@@ -65,11 +70,87 @@ function ManageSongs({
 
   const [deleting, setDeleting] =
     useState(false);
+  const [renditionActionId, setRenditionActionId] =
+    useState('');
 
   const [visibleCount, setVisibleCount] =
     useState(SONGS_PER_LOAD);
 
   const loadMoreRef = useRef(null);
+  const requestRef = useRef(false);
+
+  const fetchCatalogPage = useCallback(async (cursor = null, replace = false) => {
+    if (!token || requestRef.current) return;
+    requestRef.current = true;
+    setCatalogLoading(true);
+    setCatalogError('');
+    try {
+      const params = new URLSearchParams({ limit: String(SONGS_PER_LOAD) });
+      if (cursor) params.set('cursor', cursor);
+      const response = await fetch(`/api/admin/tracks?${params}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) throw new Error(await getErrorMessage(response, 'Unable to load the music catalog.'));
+      const data = await response.json();
+      const page = Array.isArray(data?.tracks) ? data.tracks : [];
+      setAdminTracks((current) => replace ? page : [...current, ...page.filter((track) => !current.some((item) => item.id === track.id))]);
+      setNextCursor(data?.nextCursor || null);
+      setCatalogTotal(Number.isFinite(Number(data?.total)) ? Number(data.total) : 0);
+    } catch (error) {
+      setCatalogError(error?.message || 'Unable to load the music catalog.');
+    } finally {
+      requestRef.current = false;
+      setCatalogLoading(false);
+    }
+  }, [token]);
+
+  const updateRendition = useCallback(async (track, rendition, action) => {
+    const actionId = `${track.id}:${rendition.id}`;
+    setRenditionActionId(actionId);
+    setCatalogError('');
+
+    try {
+      const response = await fetch(
+        `/api/admin/tracks/${encodeURIComponent(track.id)}/renditions/${encodeURIComponent(rendition.id)}/${action}`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      if (!response.ok) {
+        throw new Error(await getErrorMessage(
+          response,
+          `Unable to ${action} rendition processing.`,
+        ));
+      }
+
+      const status = action === 'cancel' ? 'CANCELLED' : 'PENDING';
+      setAdminTracks((current) => current.map((item) => item.id !== track.id
+        ? item
+        : {
+            ...item,
+            renditions: (item.renditions || []).map((candidate) =>
+              candidate.id === rendition.id
+                ? { ...candidate, status, failureCode: null }
+                : candidate,
+            ),
+          }));
+    } catch (error) {
+      setCatalogError(error?.message || `Unable to ${action} rendition processing.`);
+    } finally {
+      setRenditionActionId('');
+    }
+  }, [token]);
+
+  useEffect(() => {
+    setAdminTracks([]);
+    setNextCursor(null);
+    setCatalogTotal(0);
+    setVisibleCount(SONGS_PER_LOAD);
+    fetchCatalogPage(null, true);
+  }, [fetchCatalogPage]);
+
+  const catalogTracks = adminTracks.length > 0 ? adminTracks : tracks;
 
   /*
    * =========================
@@ -83,10 +164,10 @@ function ManageSongs({
       .toLowerCase();
 
     if (!search) {
-      return tracks;
+      return catalogTracks;
     }
 
-    return tracks.filter((track) => {
+    return catalogTracks.filter((track) => {
       const text = [
         track?.title,
         track?.artist,
@@ -98,7 +179,7 @@ function ManageSongs({
 
       return text.includes(search);
     });
-  }, [tracks, query]);
+  }, [catalogTracks, query]);
 
   /*
    * =========================
@@ -122,9 +203,7 @@ function ManageSongs({
    * =========================
    */
 
-  const hasMore =
-    visibleCount <
-    filteredTracks.length;
+  const hasMore = visibleCount < filteredTracks.length || Boolean(nextCursor);
 
   /*
    * =========================
@@ -133,19 +212,18 @@ function ManageSongs({
    */
 
   const loadMore = useCallback(() => {
-    if (!hasMore) {
-      return;
+    if (visibleCount < filteredTracks.length) {
+      setVisibleCount((current) => Math.min(current + SONGS_PER_LOAD, filteredTracks.length));
+    } else if (nextCursor && !catalogLoading) {
+      fetchCatalogPage(nextCursor);
     }
-
-    setVisibleCount((current) =>
-      Math.min(
-        current + SONGS_PER_LOAD,
-        filteredTracks.length,
-      ),
-    );
   }, [
     hasMore,
     filteredTracks.length,
+    visibleCount,
+    nextCursor,
+    catalogLoading,
+    fetchCatalogPage,
   ]);
 
   /*
@@ -217,7 +295,7 @@ function ManageSongs({
     setVisibleCount(
       SONGS_PER_LOAD,
     );
-  }, [tracks]);
+  }, [catalogTracks]);
 
   /*
    * =========================
@@ -227,11 +305,11 @@ function ManageSongs({
 
   const selectedTrack = useMemo(
     () =>
-      tracks.find(
+      catalogTracks.find(
         (track) =>
           track.id === selectedId,
       ) || null,
-    [tracks, selectedId],
+    [catalogTracks, selectedId],
   );
 
   /*
@@ -290,6 +368,8 @@ function ManageSongs({
             item.id !== track.id,
         ),
       );
+      setAdminTracks((current) => current.filter((item) => item.id !== track.id));
+      setCatalogTotal((current) => Math.max(0, current - 1));
 
       if (
         selectedId === track.id
@@ -373,7 +453,7 @@ function ManageSongs({
 
         <div className="manage-songs-count">
           <strong>
-            {tracks.length}
+            {catalogTotal || adminTracks.length || tracks.length}
           </strong>
 
           <span>
@@ -407,7 +487,7 @@ function ManageSongs({
           <span className="songs-total large">
             {filteredTracks.length}
             {' / '}
-            {tracks.length}
+            {catalogTotal || adminTracks.length || tracks.length}
           </span>
 
           <div className="song-search">
@@ -441,13 +521,13 @@ function ManageSongs({
           </div>
 
           <h3>
-            {tracks.length === 0
+            {(catalogTotal || adminTracks.length || tracks.length) === 0
               ? 'No songs yet'
               : 'No songs found'}
           </h3>
 
           <p>
-            {tracks.length === 0
+            {(catalogTotal || adminTracks.length || tracks.length) === 0
               ? 'Upload songs from the Admin Dashboard.'
               : 'Try another search.'}
           </p>
@@ -564,6 +644,45 @@ function ManageSongs({
 
                     </div>
 
+                    <div className="rendition-status-list" aria-label="Audio rendition status">
+                      {(track.renditions || []).length === 0 ? (
+                        <span className="rendition-empty">
+                          Audio qualities not processed
+                        </span>
+                      ) : track.renditions.map((rendition) => {
+                        const actionId = `${track.id}:${rendition.id}`;
+                        const canCancel = ['PENDING', 'PROCESSING'].includes(rendition.status);
+                        const canRetry = rendition.status === 'FAILED';
+
+                        return (
+                          <div className="rendition-status-row" key={rendition.id}>
+                            <span>
+                              {rendition.profile.replace('_', ' ')}: {rendition.status.toLowerCase()}
+                            </span>
+                            {rendition.status === 'READY' && rendition.bitrateKbps ? (
+                              <span>{rendition.bitrateKbps} kbps</span>
+                            ) : null}
+                            {canCancel || canRetry ? (
+                              <button
+                                type="button"
+                                className="rendition-action"
+                                disabled={renditionActionId === actionId}
+                                onClick={() => updateRendition(
+                                  track,
+                                  rendition,
+                                  canCancel ? 'cancel' : 'retry',
+                                )}
+                              >
+                                {renditionActionId === actionId
+                                  ? 'Working...'
+                                  : canCancel ? 'Cancel' : 'Retry'}
+                              </button>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+
                   </div>
 
                 </article>
@@ -585,7 +704,7 @@ function ManageSongs({
               <span className="songs-loader" />
 
               <span>
-                Loading more songs...
+                {catalogLoading ? 'Loading more songs...' : 'Scroll to load more songs...'}
               </span>
             </div>
           )}
@@ -593,6 +712,8 @@ function ManageSongs({
           {/* =========================
               ALL LOADED
           ========================= */}
+
+          {catalogError ? <div className="songs-load-end">{catalogError}</div> : null}
 
           {!hasMore &&
             filteredTracks.length >

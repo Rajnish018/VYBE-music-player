@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BrowserRouter,
   Navigate,
@@ -16,19 +16,14 @@ import Player from './components/Player';
 import Home from './pages/Home';
 import LoginPage from './pages/Auth/LoginPage';
 import SignupPage from './pages/Auth/SignupPage';
-import AdminPage from './pages/Admin/AdminPage';
-import Discover from './pages/Discover';
-import Favorites from './pages/Favorites';
-import Library from './pages/Library';
-import Albums from './pages/Albums/Albums';
-import SettingsPage from './pages/Settings/SettingsPage';
-import ManageSongs from './pages/Admin/ManageSongs';
+import Loading from './components/Loading/Loading';
 
 import {
   toggleFavorite as toggleFavoriteHandler,
 } from './handlers/favoriteHandlers';
 
 import { saveTrackToLibrary } from './handlers/libraryHandlers';
+import { tracksApi } from './api';
 
 import { useAdmin } from './hooks/useAdmin';
 import { useAuth } from './hooks/useAuth';
@@ -46,10 +41,19 @@ import PrivateRoute from './routes/PrivateRoute';
 import PublicRoute from './routes/PublicRoute';
 
 import { routeToView } from './utils/route';
-import AlbumDetail from './pages/Albums/AlbumDetail';
-import Artists from './pages/Artists/Artists';
-import ArtistDetail from './pages/Artists/ArtistDetail';
-import ManageArtists from './pages/Admin/ManageArtists';
+const AdminPage = lazy(() => import('./pages/Admin/AdminPage'));
+const Discover = lazy(() => import('./pages/Discover'));
+const Favorites = lazy(() => import('./pages/Favorites'));
+const Library = lazy(() => import('./pages/Library'));
+const Albums = lazy(() => import('./pages/Albums/Albums'));
+const SettingsPage = lazy(() => import('./pages/Settings/SettingsPage'));
+const ManageSongs = lazy(() => import('./pages/Admin/ManageSongs'));
+const AlbumDetail = lazy(() => import('./pages/Albums/AlbumDetail'));
+const Artists = lazy(() => import('./pages/Artists/Artists'));
+const ArtistDetail = lazy(() => import('./pages/Artists/ArtistDetail'));
+const ManageArtists = lazy(() => import('./pages/Admin/ManageArtists'));
+const Playlists = lazy(() => import('./pages/Playlist/Playlists'));
+const PlaylistDetails = lazy(() => import('./pages/Playlist/PlaylistDetails'));
 
 
 function AppRoutes() {
@@ -65,8 +69,8 @@ function AppRoutes() {
     (state) => state.updateTrackCollections,
   );
   const addTrackToLibrary = useAppStore(
-  (state) => state.addTrackToLibrary,
-);
+    (state) => state.addTrackToLibrary,
+  );
 
   useEffect(() => {
     initializeApp();
@@ -173,9 +177,12 @@ function AppRoutes() {
     discoverSource,
     discoverResults,
     discoverLoading,
+    discoverLoadingMore,
+    discoverHasMore,
     discoverError,
     setDiscoverQuery,
     setDiscoverSource,
+    loadMoreDiscoverResults,
     clearDiscoverError,
   } = useDiscover({
     token,
@@ -207,6 +214,7 @@ function AppRoutes() {
         token={token}
         user={user}
         loading={loading}
+        authReady={authReady}
         authForm={authForm}
         authError={authError}
         authLoading={authLoading}
@@ -231,9 +239,12 @@ function AppRoutes() {
         discoverSource={discoverSource}
         discoverResults={discoverResults}
         discoverLoading={discoverLoading}
+        discoverLoadingMore={discoverLoadingMore}
+        discoverHasMore={discoverHasMore}
         discoverError={discoverError}
         setDiscoverQuery={setDiscoverQuery}
         setDiscoverSource={setDiscoverSource}
+        loadMoreDiscoverResults={loadMoreDiscoverResults}
         clearDiscoverError={clearDiscoverError}
         tracks={tracks}
         setTracks={setTracks}
@@ -262,6 +273,7 @@ function AuthenticatedApp({
   token,
   user,
   loading,
+  authReady,
   authForm,
   authError,
   authLoading,
@@ -285,13 +297,14 @@ function AuthenticatedApp({
   discoverSource,
   discoverResults,
   discoverLoading,
+  discoverLoadingMore,
+  discoverHasMore,
   discoverError,
   setDiscoverQuery,
   setDiscoverSource,
+  loadMoreDiscoverResults,
   clearDiscoverError,
-  tracks,
-  setTracks,
-  libraryTracks, 
+  libraryTracks,
   addTrackToLibrary,
   updateTrackCollections,
   refreshLibrary,
@@ -308,6 +321,11 @@ function AuthenticatedApp({
     playbackError,
     progressMax,
     progressValue,
+    playbackQuality,
+    setPlaybackQuality,
+    availableAudioQualities,
+    isHlsAvailable,
+    qualityFallbackMessage,
     setPlaybackError,
     stopPlayback,
     selectTrack,
@@ -321,6 +339,29 @@ function AuthenticatedApp({
     repeat,
     cycleRepeat,
   } = usePlayer();
+  const albumSyncRef = useRef(new Set());
+
+  const syncAlbumToLibrary = useCallback((albumTracks) => {
+    const first = Array.isArray(albumTracks) ? albumTracks[0] : null;
+    const albumName = String(first?.albumRecord?.name || first?.album || '').trim();
+    const albumId = first?.albumId || first?.albumRecord?.id || '';
+    const artistId = first?.artists?.[0]?.artistId || '';
+    const syncKey = albumId || `${artistId}:${albumName}`;
+    if (!token || !albumName || albumSyncRef.current.has(syncKey)) return;
+    albumSyncRef.current.add(syncKey);
+    tracksApi.saveAlbumToLibrary(albumName, token, artistId, undefined, albumId)
+      .then((data) => {
+        (Array.isArray(data?.tracks) ? data.tracks : []).forEach(addTrackToLibrary);
+      })
+      .catch((error) => {
+        console.error('Album library synchronization failed:', error);
+      })
+      .finally(() => albumSyncRef.current.delete(syncKey));
+  }, [token, addTrackToLibrary]);
+
+  const recentlyPlayedStorageKey = user?.id
+    ? `recentlyPlayedTracks:${user.id}`
+    : '';
 
   /* =====================================================
    * RECENTLY PLAYED
@@ -329,9 +370,9 @@ function AuthenticatedApp({
   const [recentlyPlayedTracks, setRecentlyPlayedTracks] =
     useState(() => {
       try {
-        const saved = localStorage.getItem(
-          'recentlyPlayedTracks',
-        );
+        const saved = recentlyPlayedStorageKey
+          ? localStorage.getItem(recentlyPlayedStorageKey)
+          : null;
 
         if (!saved) {
           return [];
@@ -346,6 +387,55 @@ function AuthenticatedApp({
         return [];
       }
     });
+
+  useEffect(() => {
+    if (!recentlyPlayedStorageKey) {
+      setRecentlyPlayedTracks([]);
+      return;
+    }
+
+    try {
+      const saved = localStorage.getItem(recentlyPlayedStorageKey);
+      const parsed = saved ? JSON.parse(saved) : [];
+      setRecentlyPlayedTracks(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      setRecentlyPlayedTracks([]);
+    }
+  }, [recentlyPlayedStorageKey]);
+
+  useEffect(() => {
+    if (!authReady || !token || !recentlyPlayedStorageKey) {
+      return;
+    }
+
+    const controller = new AbortController();
+    tracksApi.getHistory(token, controller.signal)
+      .then((serverHistory) => {
+        if (!Array.isArray(serverHistory) || serverHistory.length === 0) return;
+        setRecentlyPlayedTracks((current) => {
+          const merged = [];
+          const seen = new Set();
+          for (const track of [...current, ...serverHistory]) {
+            const id = String(track?.id || '').trim();
+            if (!id || seen.has(id)) continue;
+            seen.add(id);
+            merged.push(track);
+            if (merged.length >= 10) break;
+          }
+          try {
+            localStorage.setItem(recentlyPlayedStorageKey, JSON.stringify(merged));
+          } catch {
+            // Ignore localStorage errors.
+          }
+          return merged;
+        });
+      })
+      .catch(() => {
+        // Keep localStorage history when offline or unavailable.
+      });
+
+    return () => controller.abort();
+  }, [authReady, token, recentlyPlayedStorageKey]);
 
   useEffect(() => {
     if (!activeTrack?.id) {
@@ -365,17 +455,19 @@ function AuthenticatedApp({
       ].slice(0, 10);
 
       try {
-        localStorage.setItem(
-          'recentlyPlayedTracks',
-          JSON.stringify(updated),
-        );
+        if (recentlyPlayedStorageKey) {
+          localStorage.setItem(
+            recentlyPlayedStorageKey,
+            JSON.stringify(updated),
+          );
+        }
       } catch {
         // Ignore localStorage errors.
       }
 
       return updated;
     });
-  }, [activeTrack]);
+  }, [activeTrack, recentlyPlayedStorageKey]);
 
   const handleLogout = useCallback(() => {
     /*
@@ -462,15 +554,34 @@ function AuthenticatedApp({
   }
 
   async function saveToLibrary(trackId) {
-  return saveTrackToLibrary({
-    trackId,
-    token,
-    libraryTracks,
-    addTrackToLibrary,
-    setPlaybackError,
-    logout: handleLogout,
-  });
-}
+    return saveTrackToLibrary({
+      trackId,
+      token,
+      libraryTracks,
+      addTrackToLibrary,
+      setPlaybackError,
+      logout: handleLogout,
+    });
+  }
+
+  async function saveYouTubeToMega(youtubeId) {
+    if (!token || !youtubeId) {
+      throw new Error('You must be logged in to save a YouTube track.');
+    }
+
+    try {
+      const result = await tracksApi.saveYouTube(youtubeId, token);
+      if (result?.track?.id) {
+        addTrackToLibrary(result.track);
+      }
+      // The saved MEGA track is now eligible for the existing playlist picker.
+      await refreshLibrary();
+      return result;
+    } catch (error) {
+      setPlaybackError(error?.message || 'Unable to save this YouTube track to MEGA.');
+      throw error;
+    }
+  }
 
   function renderShell(content) {
     return (
@@ -494,7 +605,9 @@ function AuthenticatedApp({
         />
 
         <main className="content">
-          {content}
+          <Suspense fallback={<Loading text="Loading page..." />}>
+            {content}
+          </Suspense>
         </main>
 
         <Player
@@ -516,6 +629,11 @@ function AuthenticatedApp({
           onCycleRepeat={cycleRepeat}
           shuffle={shuffle}
           repeat={repeat}
+          playbackQuality={playbackQuality}
+          onPlaybackQualityChange={setPlaybackQuality}
+          availableAudioQualities={availableAudioQualities}
+          isHlsAvailable={isHlsAvailable}
+          qualityFallbackMessage={qualityFallbackMessage}
           token={token}
         />
       </div>
@@ -614,15 +732,19 @@ function AuthenticatedApp({
               source={discoverSource}
               results={discoverResults}
               isSearching={discoverLoading}
+              isLoadingMore={discoverLoadingMore}
+              hasMore={discoverHasMore}
               error={discoverError}
               onQueryChange={setDiscoverQuery}
               onSourceChange={setDiscoverSource}
+              onLoadMore={loadMoreDiscoverResults}
               activeTrack={activeTrack}
               isPlaying={isPlaying}
               favoriteIds={favoriteIds}
               onSelectTrack={selectTrack}
               onToggleFavorite={toggleFavorite}
               onSaveToLibrary={saveToLibrary}
+              onSaveYouTube={saveYouTubeToMega}
               token={token}
             />,
           )}
@@ -668,6 +790,7 @@ function AuthenticatedApp({
               activeTrack={activeTrack}
               isPlaying={isPlaying}
               onPlay={(track, albumTracks) => {
+                syncAlbumToLibrary(albumTracks);
                 selectTrack(
                   track.id,
                   albumTracks,
@@ -699,7 +822,12 @@ function AuthenticatedApp({
               token={token}
               activeTrack={activeTrack}
               isPlaying={isPlaying}
-              onSelectTrack={selectTrack}
+              onSelectTrack={(trackId, queueTracks, shouldPlay) => {
+                if (Array.isArray(queueTracks) && queueTracks[0]?.album) {
+                  syncAlbumToLibrary(queueTracks);
+                }
+                selectTrack(trackId, queueTracks, shouldPlay);
+              }}
               onTogglePlayback={togglePlayback}
             />,
           )}
@@ -739,7 +867,36 @@ function AuthenticatedApp({
             />,
           )}
         />
+        {/* ALL PLAYLISTS */}
+        <Route
+          path="/playlists"
+          element={renderShell(
+            <Playlists token={token} />
+          )}
+        />
+
+        {/* INDIVIDUAL PLAYLIST DETAILS */}
+        <Route
+          path="/playlists/:id"
+          element={renderShell(
+            <PlaylistDetails
+              token={token}
+              tracks={libraryTracks}
+              onSelectTrack={selectTrack}
+              onPlayPlaylist={(playlistTracks) => {
+                if (playlistTracks.length > 0) {
+                  selectTrack(
+                    playlistTracks[0].id,
+                    playlistTracks,
+                    true
+                  );
+                }
+              }}
+            />
+          )}
+        />
       </Route>
+
 
       {/* =========================
           ADMIN ROUTE

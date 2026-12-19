@@ -4,71 +4,59 @@
 
 .artists-page {
   width: 100%;
+  min-width: 0;
   padding-bottom: 160px;
+  color: var(--text-primary, #f5f5f5);
 }
 
-
 /* =========================================================
-   TOOLBAR
+   TOOLBAR AND SEARCH
 ========================================================= */
 
 .artists-toolbar {
   display: flex;
   align-items: center;
   width: 100%;
-  margin-top: 24px;
-  margin-bottom: 26px;
+  margin: 24px 0 30px;
 }
 
 .artist-search {
   display: flex;
   align-items: center;
+  gap: 10px;
 
   width: min(420px, 100%);
-  gap: 10px;
+  min-width: 0;
 
   padding: 11px 14px;
 
   border: 1px solid
-    var(
-      --border-color,
-      rgba(255, 255, 255, 0.08)
-    );
+    var(--border-color, rgba(255, 255, 255, 0.08));
 
   border-radius: 10px;
 
-  background:
-    var(
-      --surface,
-      rgba(255, 255, 255, 0.035)
-    );
+  background: var(
+    --surface,
+    rgba(255, 255, 255, 0.035)
+  );
 
-  color:
-    var(
-      --text-secondary,
-      #aaa
-    );
+  color: var(--text-secondary, #aaa);
 
   transition:
     border-color 0.2s ease,
-    background 0.2s ease;
+    background-color 0.2s ease;
 }
 
 .artist-search:focus-within {
-  border-color:
-    var(
-      --accent,
-      #e0b354
-    );
+  border-color: var(--accent, #e0b354);
 
-  background:
-    var(
-      --surface-hover,
-      rgba(255, 255, 255, 0.055)
-    );
+  background: var(
+    --surface-hover,
+    rgba(255, 255, 255, 0.055)
+  );
 }
 
-.artist-search svg {
+.artist-search > svg {
   width: 17px;
   height: 17px;
   flex: 0 0 auto;
@@ -76,29 +64,73 @@
 
 .artist-search input {
   width: 100%;
+  min-width: 0;
+
+  padding: 0;
 
   border: 0;
   outline: 0;
 
   background: transparent;
+  color: var(--text-primary, #fff);
 
-  color:
-    var(
-      --text-primary,
-      #fff
-    );
-
+  font-family: inherit;
   font-size: 13px;
 }
 
 .artist-search input::placeholder {
-  color:
-    var(
-      --text-muted,
-      #777
-    );
+  color: var(--text-muted, #777);
 }
 
+/* Keep the clear button visually quiet. */
+
+.artist-search-clear {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+
+  padding: 0;
+
+  border: 0;
+  border-radius: 50%;
+
+  background: transparent;
+  color: var(--text-secondary, #aaa);
+
+  cursor: pointer;
+}
+
+.artist-search-clear:hover {
+  background: transparent;
+  color: var(--text-secondary, #aaa);
+}
+
+.artist-search-clear svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* =========================================================
+   ARTIST SECTIONS
+========================================================= */
+
+.artists-section {
+  margin: 0 0 42px;
+}
+
+.artists-section h2 {
+  margin: 0 0 20px;
+
+  color: var(--text-primary, #f5f5f5);
+
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.4;
+}
 
 /* =========================================================
    ARTIST GRID
@@ -107,65 +139,78 @@
 .artists-grid {
   display: grid;
 
-  grid-template-columns:
-    repeat(
-      auto-fill,
-      minmax(175px, 1fr)
-    );
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(150px, 1fr)
+  );
 
-  gap: 24px 18px;
+  gap: 28px 20px;
 
   width: 100%;
+  min-width: 0;
 }
-
 
 /* =========================================================
    ARTIST CARD
 ========================================================= */
 
 .artist-card {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 
   width: 100%;
+  min-width: 0;
 
   padding: 8px;
+
+  border: 0;
+  border-radius: 12px;
+
+  background: transparent;
+  color: inherit;
+
+  text-align: center;
+}
+
+/*
+ * Artist image/name button.
+ * No card background or movement on hover.
+ */
+
+.artist-card-open {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+
+  width: 100%;
+  min-width: 0;
+
+  padding: 0;
 
   border: 0;
   border-radius: 10px;
 
   background: transparent;
-
   color: inherit;
 
-  text-align: left;
+  text-align: center;
+  font: inherit;
 
   cursor: pointer;
-
-  transition:
-    background 0.2s ease,
-    transform 0.2s ease;
 }
 
-.artist-card:hover {
-  background:
-    var(
-      --surface-hover,
-      rgba(255, 255, 255, 0.045)
-    );
-
-  transform: translateY(-2px);
+.artist-card-open:hover {
+  background: transparent;
+  color: inherit;
+  transform: none;
+  box-shadow: none;
 }
 
-.artist-card:focus-visible {
-  outline: 2px solid
-    var(
-      --accent,
-      #e0b354
-    );
-
-  outline-offset: 2px;
+.artist-card-open:focus-visible {
+  outline: 2px solid var(--accent, #e0b354);
+  outline-offset: 5px;
 }
-
 
 /* =========================================================
    ROUND ARTIST COVER
@@ -174,29 +219,24 @@
 .artist-card-cover {
   position: relative;
 
+  display: block;
+
   width: 100%;
+  max-width: 190px;
   aspect-ratio: 1 / 1;
 
-  overflow: visible;
+  overflow: hidden;
 
   border-radius: 50%;
 
-  background:
-    var(
-      --surface,
-      #202020
-    );
+  background: var(--surface, #202020);
 
-  box-shadow:
-    0 8px 20px
-    rgba(0, 0, 0, 0.25);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
 }
 
+/* CoverImage can render an image inside the wrapper. */
 
-/* =========================================================
-   ARTIST IMAGE
-========================================================= */
-
+.artist-card-cover > img,
 .artist-card-cover img {
   display: block;
 
@@ -204,19 +244,17 @@
   height: 100%;
 
   object-fit: cover;
-
   border-radius: 50%;
 
-  transition:
-    transform 0.25s ease,
-    filter 0.25s ease;
+  transition: none;
 }
 
-.artist-card:hover
-.artist-card-cover img {
-  transform: scale(1.04);
-}
+/* Do not enlarge artwork on hover. */
 
+.artist-card-open:hover .artist-card-cover img {
+  transform: none;
+  filter: none;
+}
 
 /* =========================================================
    ARTIST PLACEHOLDER
@@ -224,7 +262,6 @@
 
 .artist-cover-placeholder {
   display: flex;
-
   align-items: center;
   justify-content: center;
 
@@ -233,18 +270,13 @@
 
   border-radius: 50%;
 
-  background:
-    linear-gradient(
-      145deg,
-      rgba(255, 255, 255, 0.08),
-      rgba(255, 255, 255, 0.02)
-    );
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.08),
+    rgba(255, 255, 255, 0.02)
+  );
 
-  color:
-    var(
-      --text-muted,
-      #777
-    );
+  color: var(--text-muted, #777);
 }
 
 .artist-cover-placeholder svg {
@@ -252,188 +284,208 @@
   height: 42px;
 }
 
-
-/* =========================================================
-   PLAY BUTTON
-   LARGE + OVERLAPPING THE CIRCLE
-========================================================= */
-
-.artist-card-play {
-  position: absolute;
-
-  z-index: 20;
-
-  /*
-   * Button is mostly on the image,
-   * with a small overlap toward the edge.
-   */
-  right: 7px;
-  bottom: 7px;
-
-  width: 54px;
-  height: 54px;
-
-  display: flex;
-
-  align-items: center;
-  justify-content: center;
-
-  padding: 0;
-
-  border: 0;
-
-  border-radius: 50%;
-
-  background:
-    var(
-      --accent,
-      #e0b354
-    );
-
-  color:
-    var(
-      --accent-contrast,
-      #111
-    );
-
-  box-shadow:
-    0 8px 22px
-    rgba(0, 0, 0, 0.48);
-
-  opacity: 0;
-
-  transform:
-    translateY(8px)
-    scale(0.90);
-
-  pointer-events: none;
-
-  transition:
-    opacity 0.2s ease,
-    transform 0.2s ease;
-}
-
-
-/* =========================================================
-   SHOW PLAY BUTTON
-========================================================= */
-
-.artist-card:hover
-.artist-card-play,
-.artist-card:focus-visible
-.artist-card-play {
-  opacity: 1;
-
-  transform:
-    translateY(0)
-    scale(1);
-
-  pointer-events: auto;
-}
-
-
 /* =========================================================
    PLAY ICON
 ========================================================= */
 
-.artist-card-play svg {
-  display: block;
-
-  width: 24px;
-  height: 24px;
-}
-
-
-/* =========================================================
-   ARTIST INFO
-========================================================= */
-
-.artist-card-info {
-  min-width: 0;
-
-  padding-top: 16px;
-
-  text-align: left;
-}
-
-.artist-card-info strong {
-  display: block;
-
-  overflow: hidden;
-
-  color:
-    var(
-      --text-primary,
-      #fff
-    );
-
-  font-size: 15px;
-
-  font-weight: 600;
-
-  line-height: 1.35;
-
-  white-space: nowrap;
-
-  text-overflow: ellipsis;
-}
-
-.artist-card-info span {
-  display: block;
-
-  margin-top: 5px;
-
-  color:
-    var(
-      --text-secondary,
-      #aaa
-    );
-
-  font-size: 12px;
-
-  line-height: 1.3;
-}
-
-.artist-card-info small {
-  display: block;
-
-  margin-top: 3px;
-
-  color:
-    var(
-      --text-muted,
-      #777
-    );
-
-  font-size: 11px;
-
-  line-height: 1.3;
-}
-
-
-/* =========================================================
-   EMPTY STATE
-========================================================= */
-
-.artists-empty {
-  width: 100%;
-
-  min-height: 300px;
+.artist-card-play {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
 
   display: flex;
-
-  flex-direction: column;
-
   align-items: center;
   justify-content: center;
 
-  padding: 40px;
+  width: 44px;
+  height: 44px;
+
+  padding: 0;
+
+  border: 0;
+  border-radius: 50%;
+
+  background: var(--accent, #e0b354);
+  color: var(--accent-contrast, #111);
+
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.3);
+
+  opacity: 0;
+  visibility: hidden;
+
+  transform: none;
+  pointer-events: none;
+
+  transition: none;
+}
+
+.artist-card-play svg {
+  display: block;
+  width: 19px;
+  height: 19px;
+}
+
+/*
+ * Show the play icon on hover without moving or resizing
+ * the artist image.
+ */
+
+.artist-card-open:hover .artist-card-play,
+.artist-card-open:focus-visible .artist-card-play {
+  opacity: 1;
+  visibility: visible;
+}
+
+/* =========================================================
+   ARTIST NAME
+========================================================= */
+
+.artist-card-name {
+  display: block;
+
+  width: 100%;
+  min-width: 0;
+
+  margin-top: 14px;
+  padding: 0 3px;
+
+  overflow: hidden;
+
+  color: var(--text-primary, #f5f5f5);
+
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+
+  text-align: center;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* =========================================================
+   FOLLOW BUTTON — CENTERED
+========================================================= */
+
+.artist-follow-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  align-self: center;
+
+  min-width: 104px;
+  min-height: 34px;
+
+  margin: 12px auto 0;
+  padding: 7px 16px;
+
+  border: 1px solid var(--accent, #e0b354);
+  border-radius: 999px;
+
+  background: var(--accent, #e0b354);
+  color: #17130a;
+
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.2;
+  text-align: center;
+
+  white-space: nowrap;
+
+  cursor: pointer;
+
+  /*
+   * No hover animation, movement, shadow or color change.
+   */
+
+  transition: none;
+  transform: none;
+  box-shadow: none;
+  outline-offset: 3px;
+}
+
+/* Explicitly preserve the normal appearance on hover. */
+
+.artist-follow-button:hover {
+  border-color: var(--accent, #e0b354);
+  background: var(--accent, #e0b354);
+  color: #17130a;
+
+  transform: none;
+  box-shadow: none;
+  filter: none;
+}
+
+/* Following state. */
+
+.artist-follow-button.following {
+  border-color: var(--accent, #e0b354);
+  background: transparent;
+  color: var(--accent, #e0b354);
+}
+
+/* Keep the Following state unchanged on hover. */
+
+.artist-follow-button.following:hover {
+  border-color: var(--accent, #e0b354);
+  background: transparent;
+  color: var(--accent, #e0b354);
+
+  transform: none;
+  box-shadow: none;
+  filter: none;
+}
+
+/* Saving state. */
+
+.artist-follow-button:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+/* No hover animation even while disabled. */
+
+.artist-follow-button:disabled:hover {
+  transform: none;
+  box-shadow: none;
+  filter: none;
+}
+
+/* Preserve keyboard accessibility. */
+
+.artist-follow-button:focus-visible {
+  outline: 2px solid var(--accent, #e0b354);
+  outline-offset: 3px;
+}
+
+/* =========================================================
+   EMPTY STATES
+========================================================= */
+
+.artists-section-empty {
+  margin: 0;
+  padding: 24px 0;
+
+  color: var(--text-secondary, #999);
+
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.artists-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+
+  width: 100%;
+  min-height: 280px;
+
+  padding: 36px 20px;
 
   border: 1px solid
-    var(
-      --border-color,
-      rgba(255, 255, 255, 0.07)
-    );
+    var(--border-color, rgba(255, 255, 255, 0.07));
 
   border-radius: 14px;
 
@@ -446,23 +498,16 @@
 
   margin-bottom: 14px;
 
-  color:
-    var(
-      --text-muted,
-      #777
-    );
+  color: var(--text-muted, #777);
 }
 
 .artists-empty h2 {
   margin: 0;
 
-  color:
-    var(
-      --text-primary,
-      #fff
-    );
+  color: var(--text-primary, #fff);
 
   font-size: 20px;
+  font-weight: 700;
 }
 
 .artists-empty p {
@@ -470,71 +515,134 @@
 
   margin: 8px 0 0;
 
-  color:
-    var(
-      --text-secondary,
-      #999
-    );
+  color: var(--text-secondary, #999);
 
   font-size: 13px;
-
   line-height: 1.5;
 }
 
-
 /* =========================================================
-   INFINITE SCROLL
+   ERROR MESSAGE
 ========================================================= */
 
-.artists-load-more {
-  width: 100%;
-
-  min-height: 90px;
-
+.artists-error {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
 
+  margin: 0 0 24px;
+  padding: 12px 14px;
+
+  border: 1px solid rgba(255, 90, 90, 0.25);
+  border-radius: 10px;
+
+  background: rgba(255, 70, 70, 0.07);
+  color: #ff9292;
+
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.artists-error button {
+  flex: 0 0 auto;
+
+  padding: 6px 12px;
+
+  border: 1px solid rgba(255, 146, 146, 0.4);
+  border-radius: 7px;
+
+  background: transparent;
+  color: inherit;
+
+  font: inherit;
+  font-weight: 600;
+
+  cursor: pointer;
+}
+
+.artists-error button:hover {
+  background: transparent;
+  color: inherit;
+}
+
+/* =========================================================
+   INITIAL LOADING
+========================================================= */
+
+.artists-loading {
+  display: flex;
   align-items: center;
   justify-content: center;
+  gap: 11px;
 
-  gap: 10px;
+  min-height: 180px;
 
-  padding: 20px 0;
-
-  color:
-    var(
-      --text-muted,
-      #777
-    );
-
+  color: var(--text-secondary, #999);
   font-size: 13px;
 }
 
-.artists-loader {
-  width: 18px;
-  height: 18px;
+/* =========================================================
+   INFINITE SCROLL LOADING
+========================================================= */
 
-  flex: 0 0 18px;
+.artists-load-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 11px;
+
+  width: 100%;
+  min-height: 90px;
+
+  padding: 20px 0;
+
+  color: var(--text-secondary, #999);
+  font-size: 13px;
+  text-align: center;
+}
+
+.artists-load-hint {
+  color: var(--text-muted, #777);
+  font-size: 12px;
+}
+
+.artists-loader {
+  display: inline-block;
+
+  width: 19px;
+  height: 19px;
+  flex: 0 0 19px;
 
   border: 2px solid
-    var(
-      --border-color,
-      rgba(255, 255, 255, 0.12)
-    );
+    var(--border-color, rgba(255, 255, 255, 0.12));
 
-  border-top-color:
-    var(
-      --accent,
-      #e0b354
-    );
+  border-top-color: var(--accent, #e0b354);
 
   border-radius: 50%;
 
-  animation:
-    artists-spin
-    0.7s
-    linear
-    infinite;
+  animation: artists-spin 0.7s linear infinite;
 }
+
+.artists-load-end {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  width: 100%;
+  min-height: 65px;
+
+  padding: 20px 0;
+
+  color: var(--text-muted, #666);
+
+  font-size: 12px;
+  text-align: center;
+}
+
+/* =========================================================
+   ANIMATIONS
+========================================================= */
 
 @keyframes artists-spin {
   from {
@@ -546,61 +654,37 @@
   }
 }
 
-.artists-load-end {
-  width: 100%;
-
-  min-height: 70px;
-
-  display: flex;
-
-  align-items: center;
-  justify-content: center;
-
-  padding: 20px 0;
-
-  color:
-    var(
-      --text-muted,
-      #666
-    );
-
-  font-size: 12px;
-}
-
-
 /* =========================================================
    TABLET
 ========================================================= */
 
 @media (max-width: 900px) {
   .artists-grid {
-    grid-template-columns:
-      repeat(
-        auto-fill,
-        minmax(155px, 1fr)
-      );
+    grid-template-columns: repeat(
+      auto-fill,
+      minmax(135px, 1fr)
+    );
 
-    gap: 18px 14px;
+    gap: 24px 15px;
   }
 
-  .artist-card {
-    padding: 8px;
+  .artist-card-cover {
+    max-width: 170px;
   }
 
   .artist-card-play {
-    width: 48px;
-    height: 48px;
+    right: 7px;
+    bottom: 7px;
 
-    right: 6px;
-    bottom: 6px;
+    width: 38px;
+    height: 38px;
   }
 
   .artist-card-play svg {
-    width: 21px;
-    height: 21px;
+    width: 17px;
+    height: 17px;
   }
 }
-
 
 /* =========================================================
    MOBILE
@@ -609,7 +693,7 @@
 @media (max-width: 720px) {
   .artists-toolbar {
     margin-top: 20px;
-    margin-bottom: 20px;
+    margin-bottom: 24px;
   }
 
   .artist-search {
@@ -617,63 +701,50 @@
   }
 
   .artists-grid {
-    grid-template-columns:
-      repeat(
-        2,
-        minmax(0, 1fr)
-      );
-
-    gap: 18px 12px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 24px 12px;
   }
 
   .artist-card {
-    padding: 6px;
+    padding: 5px;
   }
 
-  .artist-card-info {
-    padding-top: 14px;
+  .artist-card-cover {
+    max-width: 190px;
   }
 
-  .artist-card-info strong {
-    font-size: 14px;
+  .artist-card-name {
+    margin-top: 12px;
+    font-size: 13px;
   }
 
-  .artist-card-info span {
+  .artist-follow-button {
+    min-width: 98px;
+    min-height: 33px;
+    margin-top: 10px;
+    padding: 7px 13px;
     font-size: 11px;
   }
 
-  .artist-card-info small {
-    font-size: 10px;
+  .artists-section {
+    margin-bottom: 34px;
   }
 
-  .artist-card-play {
-    width: 44px;
-    height: 44px;
-
-    right: 5px;
-    bottom: 5px;
-  }
-
-  .artist-card-play svg {
-    width: 20px;
-    height: 20px;
+  .artists-section h2 {
+    margin-bottom: 16px;
+    font-size: 18px;
   }
 
   .artists-load-more {
     min-height: 75px;
-
     font-size: 12px;
   }
 
   .artists-load-end {
-    min-height: 60px;
-
-    padding: 16px 0;
-
+    min-height: 55px;
     font-size: 11px;
   }
 }
-
 
 /* =========================================================
    SMALL MOBILE
@@ -681,99 +752,42 @@
 
 @media (max-width: 420px) {
   .artists-grid {
-    gap: 15px 8px;
-  }
-
-  .artist-card {
-    padding: 4px;
-  }
-
-  .artist-card-info {
-    padding-top: 12px;
-  }
-
-  .artist-card-info strong {
-    font-size: 13px;
-  }
-
-  .artist-card-info span {
-    font-size: 10px;
-  }
-
-  .artist-card-info small {
-    font-size: 10px;
-  }
-
-  .artist-card-play {
-    width: 40px;
-    height: 40px;
-
-    right: 4px;
-    bottom: 4px;
-  }
-
-  .artist-card-play svg {
-    width: 18px;
-    height: 18px;
-  }
-}
-
-
-/* =========================================================
-   VERY SMALL DEVICES
-========================================================= */
-
-@media (max-width: 340px) {
-  .artists-grid {
-    gap: 13px 6px;
+    gap: 20px 8px;
   }
 
   .artist-card {
     padding: 3px;
   }
 
-  .artist-card-info {
-    padding-top: 10px;
-  }
-
-  .artist-card-info strong {
+  .artist-card-name {
     font-size: 12px;
   }
 
-  .artist-card-info span {
-    font-size: 9px;
-  }
-
-  .artist-card-info small {
-    font-size: 9px;
+  .artist-follow-button {
+    min-width: 92px;
+    padding: 7px 11px;
+    font-size: 11px;
   }
 
   .artist-card-play {
-    width: 36px;
-    height: 36px;
+    right: 5px;
+    bottom: 5px;
 
-    right: 3px;
-    bottom: 3px;
+    width: 34px;
+    height: 34px;
   }
 
   .artist-card-play svg {
-    width: 16px;
-    height: 16px;
+    width: 15px;
+    height: 15px;
   }
 }
-
 
 /* =========================================================
    REDUCED MOTION
 ========================================================= */
 
 @media (prefers-reduced-motion: reduce) {
-  .artist-card,
-  .artist-card-cover img,
-  .artist-card-play {
-    transition: none;
-  }
-
   .artists-loader {
     animation: none;
   }

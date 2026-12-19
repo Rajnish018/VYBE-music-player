@@ -26,6 +26,11 @@ function Player({
 
   shuffle = false,
   repeat = 'off',
+  playbackQuality = 'auto',
+  onPlaybackQualityChange,
+  availableAudioQualities = [],
+  isHlsAvailable = false,
+  qualityFallbackMessage = 'Standard stream',
 
   token,
 }) {
@@ -377,7 +382,44 @@ function Player({
           RIGHT — VOLUME
           ===================================================== */}
 
-      <div className="volume-control">
+      <div className="player-utility-controls">
+        <label className="quality-control">
+          <span className="quality-control-label">Audio quality</span>
+          <select
+            aria-label="Audio quality"
+            className="quality-select"
+            value={playbackQuality}
+            disabled={!isHlsAvailable}
+            onChange={(event) => {
+              onPlaybackQualityChange?.(event.target.value);
+            }}
+          >
+            <option value="auto">Auto</option>
+            <option value="low" disabled={!availableAudioQualities.includes('low')}>
+              Low{availableAudioQualities.includes('low') ? '' : ' (unavailable)'}
+            </option>
+            <option
+              value="standard"
+              disabled={!availableAudioQualities.includes('standard')}
+            >
+              Standard{availableAudioQualities.includes('standard') ? '' : ' (unavailable)'}
+            </option>
+            <option value="high" disabled={!availableAudioQualities.includes('high')}>
+              High{availableAudioQualities.includes('high') ? '' : ' (unavailable)'}
+            </option>
+            <option
+              value="very_high"
+              disabled={!availableAudioQualities.includes('very_high')}
+            >
+              Very High{availableAudioQualities.includes('very_high') ? '' : ' (unavailable)'}
+            </option>
+          </select>
+          <span className="quality-status" aria-live="polite">
+            {qualityFallbackMessage}
+          </span>
+        </label>
+
+        <div className="volume-control">
         <span
           className="volume-icon"
           aria-hidden="true"
@@ -412,6 +454,7 @@ function Player({
           )}
           %
         </span>
+        </div>
       </div>
     </footer>
   );

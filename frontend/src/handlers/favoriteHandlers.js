@@ -75,6 +75,8 @@ export async function toggleFavorite({
         token,
       );
 
+      void useAppStore.getState().refreshRecommendations().catch(() => {});
+
       return;
     }
 
@@ -104,6 +106,8 @@ export async function toggleFavorite({
         trackId,
         token,
       );
+
+    void useAppStore.getState().refreshRecommendations().catch(() => {});
 
     if (track) {
       setFavoriteTracks((current) => {

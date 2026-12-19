@@ -29,6 +29,11 @@ const navItems = [
     icon: 'heart',
   },
   {
+    view: 'playlists',
+    label: 'Playlists',
+    icon: 'playlist',
+  },
+  {
     view: 'albums',
     label: 'Albums',
     icon: 'album',
@@ -97,6 +102,10 @@ function Sidebar({
     pathname === '/favorites' ||
     pathname.startsWith('/favorites/');
 
+  const isPlaylistsRoute =
+    pathname === '/playlists' ||
+    pathname.startsWith('/playlists/');
+
   const isSettingsRoute =
     pathname === '/settings' ||
     pathname.startsWith('/settings/');
@@ -158,6 +167,12 @@ function Sidebar({
 
     if (itemView === 'favorites') {
       return isFavoritesRoute
+        ? 'nav-item active'
+        : 'nav-item';
+    }
+
+    if (itemView === 'playlists') {
+      return isPlaylistsRoute
         ? 'nav-item active'
         : 'nav-item';
     }
@@ -356,6 +371,10 @@ function Sidebar({
 
     if (isFavoritesRoute) {
       return 'Favorites';
+    }
+
+    if (isPlaylistsRoute) {
+      return 'Playlists';
     }
 
     if (isSettingsRoute) {

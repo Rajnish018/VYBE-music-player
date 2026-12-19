@@ -1,22 +1,18 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  useLocation,
   useNavigate,
   useParams,
+  useSearchParams,
 } from 'react-router-dom';
 
 import Icon from '../../components/Icons';
 import CoverImage from '../../components/CoverImage';
 import TrackList from '../../components/TrackList';
+import { tracksApi } from '../../api';
+import { getAlbumLookupSelection, selectAlbumDetailTracks } from '../../utils/album';
 
 import './Albums.css';
-
-function normalizeAlbumName(value) {
-  return String(value || '')
-    .normalize('NFKC')
-    .trim()
-    .replace(/\s+/g, ' ')
-    .toLocaleLowerCase();
-}
 
 function getAlbumCover(tracks) {
   return (
@@ -27,7 +23,6 @@ function getAlbumCover(tracks) {
 }
 
 function AlbumDetail({
-  tracks = [],
   token,
   activeTrack,
   isPlaying,
@@ -37,22 +32,42 @@ function AlbumDetail({
   onToggleFavorite,
 }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const { albumKey } = useParams();
+  const [searchParams] = useSearchParams();
+  const [remoteAlbum, setRemoteAlbum] = useState(null);
+  const [albumLoading, setAlbumLoading] = useState(true);
+  const [albumError, setAlbumError] = useState('');
 
   const decodedAlbumKey = decodeURIComponent(
     albumKey || '',
   );
+  // Prefer selection metadata carried by recommendation cards so the canonical
+  // /albums/<name> URL stays clean. Keep query parsing for existing links.
+  const { albumId, artistId, albumArtist, releaseYear } = getAlbumLookupSelection(location.state, searchParams);
+
+  useEffect(() => {
+    let cancelled = false;
+    setAlbumLoading(true);
+    setAlbumError('');
+    tracksApi.getAlbum(decodedAlbumKey, token, artistId, undefined, albumArtist, releaseYear, albumId)
+      .then((data) => {
+        if (!cancelled) setRemoteAlbum(data?.album || null);
+      })
+      .catch((error) => {
+        if (!cancelled) setAlbumError(error?.message || 'Unable to load this album.');
+      })
+      .finally(() => !cancelled && setAlbumLoading(false));
+    return () => { cancelled = true; };
+  }, [decodedAlbumKey, token, albumId, artistId, albumArtist, releaseYear]);
 
   /*
    * Build the album from the complete library.
    */
   const album = useMemo(() => {
-    const albumTracks = tracks.filter(
-      (track) =>
-        normalizeAlbumName(
-          track?.album || 'Unknown Album',
-        ) === decodedAlbumKey,
-    );
+    // This route is a catalog view. Do not render a similarly named local
+    // library album before the authoritative request has completed.
+    const albumTracks = selectAlbumDetailTracks(remoteAlbum, decodedAlbumKey, Boolean(albumId));
 
     if (!albumTracks.length) {
       return null;
@@ -116,17 +131,22 @@ function AlbumDetail({
 
     return {
       name: albumName,
-      artist,
-      year: first?.releaseYear || '',
-      cover: getAlbumCover(
+      artist: remoteAlbum?.albumArtist || artist,
+      year: remoteAlbum?.releaseYear || first?.releaseYear || '',
+      cover: remoteAlbum?.thumbnailUrl || getAlbumCover(
         sortedTracks,
       ),
       tracks: sortedTracks,
     };
   }, [
-    tracks,
+    remoteAlbum,
     decodedAlbumKey,
+    albumId,
   ]);
+
+  if (albumLoading && !album) {
+    return <section className="albums-page" aria-busy="true" />;
+  }
 
   /*
    * Album not found.
@@ -141,10 +161,7 @@ function AlbumDetail({
             Album not found
           </h2>
 
-          <p>
-            This album is no longer
-            available.
-          </p>
+          <p>{albumError || 'This album is no longer available.'}</p>
 
           <button
             type="button"

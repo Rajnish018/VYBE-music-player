@@ -7,8 +7,10 @@ import {
 } from 'react';
 import { tracksApi } from '../api';
 import { normalizeTrack } from '../utils/track';
+import { useAppStore } from '../store/appStore';
 
 const SEARCH_DEBOUNCE_MS = 650;
+const YOUTUBE_STARTER_QUERY = 'music videos';
 
 export function useDiscover({
   token,
@@ -33,6 +35,7 @@ export function useDiscover({
    * loading/results after a newer request starts.
    */
   const requestIdRef = useRef(0);
+  const catalogVersion = useAppStore((state) => state.catalogVersion);
 
   const [
     discoverQuery,
@@ -47,7 +50,7 @@ export function useDiscover({
   const [
     discoverSource,
     setDiscoverSource,
-  ] = useState('library');
+  ] = useState('youtube');
 
   const [
     discoverResults,
@@ -64,6 +67,10 @@ export function useDiscover({
     setDiscoverError,
   ] = useState('');
 
+  const [discoverPage, setDiscoverPage] = useState(0);
+  const [discoverHasMore, setDiscoverHasMore] = useState(false);
+  const [discoverLoadingMore, setDiscoverLoadingMore] = useState(false);
+
   /*
    * Normalize results only when results change.
    */
@@ -75,6 +82,12 @@ export function useDiscover({
         ),
       [discoverResults],
     );
+
+  useEffect(() => {
+    for (const key of discoverCacheRef.current.keys()) {
+      if (key.startsWith('library:')) discoverCacheRef.current.delete(key);
+    }
+  }, [catalogVersion]);
 
   /*
    * DEBOUNCE SEARCH INPUT
@@ -115,13 +128,24 @@ export function useDiscover({
     const cleanQuery =
       debouncedQuery.trim();
 
+    // Give the YouTube tab a useful first-open experience instead of an empty
+    // state. Library search remains opt-in because it only searches the user's
+    // catalog.
+    const isYouTubeFeed =
+      discoverSource === 'youtube' && cleanQuery.length === 0;
+    const searchQuery = isYouTubeFeed
+      ? YOUTUBE_STARTER_QUERY
+      : cleanQuery;
+
     /*
-     * Require at least 3 characters.
+     * Require at least 3 characters for an entered search.
      */
-    if (cleanQuery.length < 3) {
+    if (searchQuery.length < 3) {
       setDiscoverResults([]);
       setDiscoverError('');
       setDiscoverLoading(false);
+      setDiscoverPage(0);
+      setDiscoverHasMore(false);
 
       return undefined;
     }
@@ -130,7 +154,7 @@ export function useDiscover({
      * Create cache key.
      */
     const cacheKey =
-      `${discoverSource}:${cleanQuery.toLowerCase()}`;
+      `${discoverSource}:${searchQuery.toLowerCase()}`;
 
     /*
      * Check cache first.
@@ -146,6 +170,10 @@ export function useDiscover({
       );
       setDiscoverError('');
       setDiscoverLoading(false);
+      setDiscoverPage(1);
+      setDiscoverHasMore(
+        discoverSource === 'youtube' && cachedResults.length >= 20,
+      );
 
       return undefined;
     }
@@ -172,7 +200,7 @@ export function useDiscover({
 
     tracksApi
       .search(
-        cleanQuery,
+        searchQuery,
         token,
         controller.signal,
         source,
@@ -201,6 +229,10 @@ export function useDiscover({
          */
         setDiscoverResults(
           results,
+        );
+        setDiscoverPage(1);
+        setDiscoverHasMore(
+          discoverSource === 'youtube' && results.length >= 20,
         );
       })
       .catch((error) => {
@@ -233,6 +265,8 @@ export function useDiscover({
         }
 
         setDiscoverResults([]);
+      setDiscoverPage(0);
+      setDiscoverHasMore(false);
         setDiscoverError(
           error?.message ||
             'Search failed.',
@@ -269,6 +303,7 @@ export function useDiscover({
     view,
     debouncedQuery,
     discoverSource,
+    catalogVersion,
     clearSession,
   ]);
 
@@ -282,6 +317,9 @@ export function useDiscover({
       );
 
       setDiscoverResults([]);
+      setDiscoverPage(0);
+      setDiscoverHasMore(false);
+      setDiscoverLoadingMore(false);
 
       setDiscoverError('');
     }, []);
@@ -294,6 +332,58 @@ export function useDiscover({
       setDiscoverError('');
     }, []);
 
+  const loadMoreDiscoverResults = useCallback(async () => {
+    if (
+      discoverLoading ||
+      discoverLoadingMore ||
+      !discoverHasMore ||
+      discoverSource !== 'youtube' ||
+      !token
+    ) {
+      return;
+    }
+
+    const cleanQuery = debouncedQuery.trim();
+    const searchQuery = cleanQuery || YOUTUBE_STARTER_QUERY;
+    const requestId = ++requestIdRef.current;
+
+    setDiscoverLoadingMore(true);
+    try {
+      const nextResults = await tracksApi.search(
+        searchQuery,
+        token,
+        undefined,
+        'youtube',
+        discoverPage,
+      );
+
+      if (requestId !== requestIdRef.current) return;
+
+      setDiscoverResults((current) => {
+        const knownIds = new Set(current.map((track) => track.id));
+        return current.concat(nextResults.filter((track) => !knownIds.has(track.id)));
+      });
+      setDiscoverPage((current) => current + 1);
+      setDiscoverHasMore(nextResults.length >= 20);
+    } catch (error) {
+      if (requestId === requestIdRef.current) {
+        setDiscoverError(error?.message || 'Unable to load more YouTube results.');
+      }
+    } finally {
+      if (requestId === requestIdRef.current) {
+        setDiscoverLoadingMore(false);
+      }
+    }
+  }, [
+    debouncedQuery,
+    discoverHasMore,
+    discoverLoading,
+    discoverLoadingMore,
+    discoverPage,
+    discoverSource,
+    token,
+  ]);
+
   return {
     discoverQuery,
 
@@ -304,12 +394,18 @@ export function useDiscover({
 
     discoverLoading,
 
+    discoverLoadingMore,
+
+    discoverHasMore,
+
     discoverError,
 
     setDiscoverQuery,
 
     setDiscoverSource:
       changeDiscoverSource,
+
+    loadMoreDiscoverResults,
 
     clearDiscoverError,
   };

@@ -28,6 +28,14 @@ function Icon({ name }) {
         <circle cx="12" cy="12" r="3" />
       </>
     ),
+    playlist: (
+      <>
+        <path d="M3 10h14" />
+        <path d="M3 6h18" />
+        <path d="M3 14h10" />
+        <path d="M16 14v6a2 2 0 0 0 2 2h4" />
+      </>
+    ),
     heart: (
       <path d="M20.8 5.6a5.2 5.2 0 0 0-7.4 0L12 7l-1.4-1.4a5.2 5.2 0 1 0-7.4 7.4L12 21l8.8-8a5.2 5.2 0 0 0 0-7.4z" />
     ),

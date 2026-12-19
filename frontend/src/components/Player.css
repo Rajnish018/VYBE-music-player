@@ -544,6 +544,50 @@
    ========================================================= */
 
 
+.player-utility-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  min-width: 0;
+}
+
+.quality-control {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+}
+
+.quality-control-label,
+.quality-status {
+  color: #8f8a82;
+  font-size: 9px;
+  line-height: 1.2;
+}
+
+.quality-select {
+  max-width: 120px;
+  padding: 4px 20px 4px 7px;
+  border: 1px solid rgba(224, 179, 84, 0.22);
+  border-radius: 6px;
+  background: #20242a;
+  color: #f7f3ea;
+  font: inherit;
+  font-size: 10px;
+}
+
+.quality-select:focus-visible {
+  outline: 2px solid #e0b354;
+  outline-offset: 2px;
+}
+
+.quality-select:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
 .volume-control {
   width: 100%;
 
@@ -770,6 +814,19 @@
   .volume-slider {
     width: 80px;
   }
+
+  .player-utility-controls {
+    gap: 8px;
+  }
+
+  .quality-control-label,
+  .quality-status {
+    display: none;
+  }
+
+  .quality-select {
+    max-width: 92px;
+  }
 }
 
 
@@ -922,6 +979,14 @@
 
   .volume-slider {
     width: 65px;
+  }
+
+  .player-utility-controls {
+    gap: 6px;
+  }
+
+  .quality-select {
+    max-width: 82px;
   }
 
   .transport-buttons {

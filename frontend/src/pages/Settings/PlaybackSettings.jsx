@@ -1,7 +1,15 @@
 function PlaybackSettings({
   volume,
   onVolumeChange,
+  sleepTimerMinutes,
+  sleepTimerRemainingMs,
+  onSleepTimerChange,
 }) {
+  const remainingSeconds = Math.ceil(sleepTimerRemainingMs / 1000);
+  const remainingTime = `${Math.floor(remainingSeconds / 60)}:${String(
+    remainingSeconds % 60,
+  ).padStart(2, '0')}`;
+
   return (
     <section className="settings-card">
       <div className="settings-card-heading">
@@ -34,6 +42,32 @@ function PlaybackSettings({
             {Math.round(volume * 100)}%
           </span>
         </div>
+      </div>
+
+      <div className="settings-row">
+        <div>
+          <strong>Sleep timer</strong>
+          <span>
+            Stop playback after the selected time. The timer is session-only;
+            background scheduling may delay it.
+          </span>
+          {sleepTimerMinutes ? (
+            <span role="status">Time remaining: {remainingTime}</span>
+          ) : null}
+        </div>
+
+        <select
+          aria-label="Sleep timer"
+          value={sleepTimerMinutes || ''}
+          onChange={(event) => onSleepTimerChange(event.target.value)}
+        >
+          <option value="">Off</option>
+          {[15, 30, 45, 60].map((minutes) => (
+            <option key={minutes} value={minutes}>
+              {minutes} minutes
+            </option>
+          ))}
+        </select>
       </div>
     </section>
   );

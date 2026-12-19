@@ -33,6 +33,11 @@ export const tracksApi = {
     return asArray(data?.tracks);
   },
 
+  async getHistory(token, signal) {
+    const data = await request('/api/history', { signal }, token);
+    return asArray(data);
+  },
+
   async saveToLibrary(trackId, token, signal) {
     const data = await request(
       `/api/tracks/${encodeURIComponent(trackId)}/save`,
@@ -45,11 +50,29 @@ export const tracksApi = {
 
     return data;
   },
+  async getAlbum(albumKey, token, artistId = '', signal, albumArtist = '', releaseYear = '', albumId = '') {
+    const params = new URLSearchParams();
+    if (albumId) params.set('albumId', albumId);
+    if (artistId) params.set('artistId', artistId);
+    if (albumArtist) params.set('albumArtist', albumArtist);
+    if (releaseYear) params.set('releaseYear', releaseYear);
+    const serialized = params.toString();
+    const query = serialized ? `?${serialized}` : '';
+    return request(`/api/tracks/albums/${encodeURIComponent(albumKey)}${query}`, { signal }, token);
+  },
+  async saveAlbumToLibrary(albumKey, token, artistId = '', signal, albumId = '') {
+    const params = new URLSearchParams();
+    if (artistId) params.set('artistId', artistId);
+    if (albumId) params.set('albumId', albumId);
+    const query = params.toString() ? `?${params.toString()}` : '';
+    return request(`/api/tracks/albums/${encodeURIComponent(albumKey)}/save${query}`, { method: 'POST', signal }, token);
+  },
   async search(
     query,
     token,
     signal,
     source = '',
+    page = 0,
   ) {
     const params = new URLSearchParams();
 
@@ -64,6 +87,10 @@ export const tracksApi = {
       params.set('source', source);
     }
 
+    if (source === 'youtube' && page > 0) {
+      params.set('page', String(page));
+    }
+
     const queryString = params.toString();
 
     const data = await request(
@@ -71,6 +98,9 @@ export const tracksApi = {
       }`,
       {
         signal,
+        // The first YouTube lookup may initialize the remote search client.
+        // Keep it independent from the short timeout used for local searches.
+        ...(source === 'youtube' ? { timeout: 45_000 } : {}),
       },
       token,
     );

@@ -10,6 +10,7 @@ import Icon from '../../components/Icons';
 import CoverImage from '../../components/CoverImage';
 import './Albums.css';
 import PageHeader from '../../components/PageHeader';
+import { buildAlbumRoute, getAlbumArtist, getAlbumArtistId, getAlbumIdentity } from '../../utils/album';
 
 const ALBUMS_PER_LOAD = 20;
 
@@ -45,16 +46,7 @@ function Albums({ tracks = [], token }) {
     const grouped = new Map();
 
     tracks.forEach((track) => {
-      const rawAlbumName =
-        typeof track?.album === 'string'
-          ? track.album.trim()
-          : '';
-
-      const albumName =
-        rawAlbumName || 'Unknown Album';
-
-      const key =
-        normalizeAlbumName(albumName);
+      const key = getAlbumIdentity(track);
 
       if (!grouped.has(key)) {
         grouped.set(key, []);
@@ -67,27 +59,18 @@ function Albums({ tracks = [], token }) {
       .map(([key, albumTracks]) => {
         const first = albumTracks[0];
 
+        const storedAlbum = first?.albumRecord;
         const albumName =
-          typeof first?.album === 'string' &&
-            first.album.trim()
-            ? first.album.trim()
+          typeof (storedAlbum?.name || first?.album) === 'string' &&
+            (storedAlbum?.name || first.album).trim()
+            ? (storedAlbum?.name || first.album).trim()
             : 'Unknown Album';
 
         const artists = [
           ...new Set(
             albumTracks
               .map((track) => {
-                const artist =
-                  typeof track?.artist === 'string'
-                    ? track.artist.trim()
-                    : '';
-
-                const albumArtist =
-                  typeof track?.albumArtist === 'string'
-                    ? track.albumArtist.trim()
-                    : '';
-
-                return artist || albumArtist;
+                return getAlbumArtist(track);
               })
               .filter(Boolean)
           ),
@@ -128,9 +111,10 @@ function Albums({ tracks = [], token }) {
           key,
           name: albumName,
           artist: artistName,
-          year: first?.releaseYear || '',
-          cover: getAlbumCover(sortedTracks),
+          year: storedAlbum?.releaseYear || first?.releaseYear || '',
+          cover: storedAlbum?.thumbnailUrl || getAlbumCover(sortedTracks),
           tracks: sortedTracks,
+          artistId: getAlbumArtistId(first),
         };
       })
       .sort((a, b) =>
@@ -260,9 +244,7 @@ function Albums({ tracks = [], token }) {
    */
   function openAlbum(album) {
     navigate(
-      `/albums/${encodeURIComponent(
-        album.key
-      )}`
+      buildAlbumRoute(album.name, album.artistId)
     );
   }
 
