@@ -13,7 +13,7 @@ import {
   deleteTrack,
   updateTrack,
 } from '../controller/tracks.controller';
-import { getAdminTracks } from '../controller/adminTracks.controller';
+import { getAdminTracks, getAdminManageSongs } from '../controller/adminTracks.controller';
 import {
   getPlaybackMetricsSummary,
   getRenditionWorkerMetricsSummary,
@@ -32,6 +32,8 @@ const router = Router();
 registerUuidParams(router, ['id', 'renditionId']);
 
 router.get('/tracks', authenticate, requireAdmin, getAdminTracks);
+router.get('/manage-songs', authenticate, requireAdmin, getAdminManageSongs);
+router.delete('/manage-songs/:id', authenticate, requireAdmin, deleteTrack);
 router.post(
   '/tracks/:id/renditions/:renditionId/cancel',
   authenticate,

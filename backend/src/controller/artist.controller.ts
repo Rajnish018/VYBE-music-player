@@ -281,15 +281,17 @@ function normalizeArtistCoverUrl(
   if (!coverUrl) return null;
   const baseUrl = getPublicBaseUrl(req);
   if (coverUrl.startsWith(`${baseUrl}/uploads/artists/`)) return coverUrl;
-  if (coverUrl.startsWith('http://localhost:3000/uploads/artists/') ||
-      coverUrl.startsWith('http://127.0.0.1:3000/uploads/artists/')) {
-    try {
-      return `${baseUrl}${new URL(coverUrl).pathname}`;
-    } catch {
-      return coverUrl;
-    }
-  }
   if (coverUrl.startsWith('/uploads/artists/')) return `${baseUrl}${coverUrl}`;
+  try {
+    const parsed = new URL(coverUrl);
+    const isLocalHost =
+      parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+    if (isLocalHost && parsed.pathname.startsWith('/uploads/artists/')) {
+      return `${baseUrl}${parsed.pathname}`;
+    }
+  } catch {
+    return coverUrl;
+  }
   return coverUrl;
 }
 

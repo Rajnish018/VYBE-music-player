@@ -129,17 +129,33 @@ export async function getArtistTracks(req: AuthRequest, res: Response) {
           select: {
             id: true, title: true, normalizedTitle: true, artist: true, normalizedArtist: true,
             album: true, albumId: true, albumArtist: true, movie: true, releaseYear: true, releaseDate: true,
+            albumRecord: {
+              select: {
+                id: true, name: true, type: true, releaseYear: true, releaseDate: true,
+                thumbnailUrl: true, albumArtist: true,
+              },
+            },
             language: true, explicit: true, trackNumber: true, discNumber: true,
             thumbnailUrl: true, coverMimeType: true, duration: true,
             musicFiles: { select: { id: true, megaNodeId: true, fileName: true, fileSize: true, mimeType: true } },
             sources: { select: { id: true, provider: true, sourceId: true, sourceUrl: true } },
-            artists: { select: { artistId: true, artist: { select: { id: true, name: true, normalizedName: true, coverUrl: true } } } },
+            artists: {
+              select: {
+                artistId: true,
+                role: true,
+                position: true,
+                artist: { select: { id: true, name: true, normalizedName: true, coverUrl: true } },
+              },
+            },
           },
         },
       },
     }), prisma.$queryRawUnsafe<{ songCount: number; albumCount: number }[]>(
       `SELECT COUNT(DISTINCT ta."trackId")::int AS "songCount",
-              COUNT(DISTINCT NULLIF(BTRIM(t."album"), ''))::int AS "albumCount"
+              COUNT(DISTINCT CASE
+                WHEN LOWER(BTRIM(COALESCE(t."album", ''))) IN ('', 'single', 'youtube', 'unknown album') THEN NULL
+                ELSE COALESCE(t."albumId"::text, BTRIM(t."album"))
+              END)::int AS "albumCount"
        FROM "TrackArtist" ta JOIN "Track" t ON t."id" = ta."trackId"
        WHERE ta."artistId" = $1
          AND t."status" = 'ACTIVE'

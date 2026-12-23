@@ -11,6 +11,7 @@ import {
   getUploadIdempotencyKey,
 } from '../../api/adminApi';
 import { useAppStore } from '../../store/appStore';
+import { useFeedback } from '../../components/FeedbackProvider';
 
 import './EditSong.css';
 
@@ -263,6 +264,7 @@ function EditSong({
   onTracksChange,
   onBack,
 }) {
+  const { confirm } = useFeedback();
   const [form, setForm] =
     useState(EMPTY_FORM);
 
@@ -1194,10 +1196,12 @@ function EditSong({
       return;
     }
 
-    const confirmed =
-      window.confirm(
-        `Delete "${track.title || 'this song'}" permanently?\n\nThis will remove the audio, artwork, and database record.`,
-      );
+    const confirmed = await confirm({
+      title: 'Delete song permanently?',
+      message: `Delete "${track.title || 'this song'}" permanently?\n\nThis will remove the audio, artwork, and database record.`,
+      confirmLabel: 'Delete',
+      danger: true,
+    });
 
     if (!confirmed) {
       return;

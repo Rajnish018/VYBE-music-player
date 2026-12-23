@@ -155,6 +155,11 @@ export const redisKeys = {
   // Tracks
   tracksAll: 'tracks:all:v2',
 
+  // Albums
+  albumDetail(userId: string, query: string): string {
+    return `albums:detail:user:${userId}:${encodeURIComponent(query)}:v1`;
+  },
+
   // Artists
   artistsAll: 'artists:all:v1',
 
@@ -187,6 +192,7 @@ export const redisKeys = {
  */
 export const redisTtl = {
   tracks: 60,
+  albums: 120,
   favorites: 60,
   artists: 300,
   recommendations: Number(process.env.RECOMMENDATION_CACHE_TTL_SECONDS || 180),
@@ -211,12 +217,20 @@ export async function invalidateAllRecommendationCaches(): Promise<void> {
 }
 
 /**
+ * Invalidate all cached album detail responses.
+ */
+export async function invalidateAlbumCache(): Promise<void> {
+  await redisService.delByPattern('albums:detail:*');
+}
+
+/**
  * Invalidate the global tracks cache.
  */
 export async function invalidateTrackCache(
   _trackId?: string,
 ): Promise<void> {
   await redisService.del(redisKeys.tracksAll);
+  await invalidateAlbumCache();
   await invalidateAllRecommendationCaches();
 }
 

@@ -3,7 +3,20 @@ function getApiBaseUrl() {
   const configured = import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_API_URL || '';
   // API helpers append /api themselves. Accept either a service origin or an
   // accidentally supplied origin/api without producing /api/api URLs.
-  return String(configured).trim().replace(/\/+$/, '').replace(/\/api$/, '');
+  const normalized = String(configured).trim().replace(/\/+$/, '').replace(/\/api$/, '');
+
+  if (typeof window !== 'undefined') {
+    const isPageLocal =
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1';
+    const isConfiguredLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized);
+
+    if (!normalized || (isConfiguredLocal && !isPageLocal)) {
+      return window.location.origin;
+    }
+  }
+
+  return normalized;
 }
 
 export const API_BASE_URL = getApiBaseUrl();

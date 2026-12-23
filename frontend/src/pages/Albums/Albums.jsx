@@ -10,7 +10,13 @@ import Icon from '../../components/Icons';
 import CoverImage from '../../components/CoverImage';
 import './Albums.css';
 import PageHeader from '../../components/PageHeader';
-import { buildAlbumRoute, getAlbumArtist, getAlbumArtistId, getAlbumIdentity } from '../../utils/album';
+import {
+  buildAlbumRoute,
+  getAlbumArtist,
+  getAlbumArtistId,
+  getAlbumIdentity,
+  isGenericSingleAlbum,
+} from '../../utils/album';
 
 const ALBUMS_PER_LOAD = 20;
 
@@ -46,6 +52,11 @@ function Albums({ tracks = [], token }) {
     const grouped = new Map();
 
     tracks.forEach((track) => {
+      const candidateName = track?.albumRecord?.name || track?.album || '';
+      if (isGenericSingleAlbum(candidateName)) {
+        return;
+      }
+
       const key = getAlbumIdentity(track);
 
       if (!grouped.has(key)) {
@@ -107,14 +118,37 @@ function Albums({ tracks = [], token }) {
           );
         });
 
+        const primaryArtistRelation = sortedTracks
+          .flatMap((t) => (Array.isArray(t?.artists) ? t.artists : []))
+          .find((rel) => {
+            const relName = normalizeAlbumName(rel?.artist?.name);
+            return relName && relName === normalizeAlbumName(artistName);
+          }) || first?.artists?.[0];
+
+        const explicitAlbumArtists = [
+          ...new Set(
+            sortedTracks
+              .map((track) => String(track?.albumRecord?.albumArtist || track?.albumArtist || '').trim())
+              .filter(Boolean),
+          ),
+        ];
+        const explicitAlbumArtist =
+          explicitAlbumArtists.length === 1 ? explicitAlbumArtists[0] : '';
+
         return {
           key,
+          albumId: storedAlbum?.id || first?.albumId || '',
           name: albumName,
           artist: artistName,
+          explicitAlbumArtist,
+          artistRouteKey:
+            artistName !== 'Various Artists' && artistName !== 'Unknown Artist'
+              ? (primaryArtistRelation?.artist?.normalizedName || primaryArtistRelation?.artist?.name || artistName)
+              : '',
           year: storedAlbum?.releaseYear || first?.releaseYear || '',
           cover: storedAlbum?.thumbnailUrl || getAlbumCover(sortedTracks),
           tracks: sortedTracks,
-          artistId: getAlbumArtistId(first),
+          artistId: explicitAlbumArtist ? getAlbumArtistId(first) : '',
         };
       })
       .sort((a, b) =>
@@ -244,7 +278,15 @@ function Albums({ tracks = [], token }) {
    */
   function openAlbum(album) {
     navigate(
-      buildAlbumRoute(album.name, album.artistId)
+      buildAlbumRoute(album.name, album.artistId, album.albumId),
+      {
+        state: {
+          albumId: album.albumId || '',
+          albumArtist: album.explicitAlbumArtist || '',
+          artistId: album.artistId || '',
+          releaseYear: album.year || null,
+        },
+      }
     );
   }
 
@@ -307,13 +349,20 @@ function Albums({ tracks = [], token }) {
           <div className="albums-grid">
             {visibleAlbums.map(
               (album) => (
-                <button
-                  type="button"
+                <article
+                  role="button"
+                  tabIndex={0}
                   className="album-card"
                   key={album.key}
                   onClick={() =>
                     openAlbum(album)
                   }
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      openAlbum(album);
+                    }
+                  }}
                   aria-label={`Open album ${album.name}`}
                 >
                   <div className="album-card-cover">
@@ -340,11 +389,25 @@ function Albums({ tracks = [], token }) {
                       {album.name}
                     </strong>
 
-                    <span
-                      title={album.artist}
-                    >
-                      {album.artist}
-                    </span>
+                    {album.artistRouteKey ? (
+                      <button
+                        type="button"
+                        className="album-card-artist-link"
+                        title={album.artist}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          navigate(`/artists/${encodeURIComponent(album.artistRouteKey)}`);
+                        }}
+                      >
+                        {album.artist}
+                      </button>
+                    ) : (
+                      <span
+                        title={album.artist}
+                      >
+                        {album.artist}
+                      </span>
+                    )}
 
                     <small>
                       {album.year
@@ -358,7 +421,7 @@ function Albums({ tracks = [], token }) {
                         : 'songs'}
                     </small>
                   </div>
-                </button>
+                </article>
               )
             )}
           </div>

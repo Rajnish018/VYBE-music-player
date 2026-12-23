@@ -78,3 +78,91 @@ export function selectAlbumDetailTracks(remoteAlbum, albumName, hasStableAlbumId
   const normalizedAlbumName = normalizeAlbumPart(albumName);
   return tracks.filter((track) => normalizeAlbumPart(track?.album) === normalizedAlbumName);
 }
+
+const GENERIC_PLACEHOLDER_ALBUMS = new Set([
+  '',
+  'single',
+  'youtube',
+  'unknown album',
+  'unknown',
+]);
+
+export function isGenericSingleAlbum(name) {
+  return GENERIC_PLACEHOLDER_ALBUMS.has(normalizeAlbumPart(name));
+}
+
+export function isAppearsOnForArtist(tracks = [], artistId = '', artistNormalizedName = '') {
+  if (!Array.isArray(tracks) || tracks.length === 0) return false;
+  const cleanId = String(artistId || '').trim();
+  const cleanNorm = normalizeAlbumPart(artistNormalizedName);
+
+  let matchedCredit = false;
+  let hasPrimaryCredit = false;
+
+  for (const track of tracks) {
+    const relations = Array.isArray(track?.artists) ? track.artists : [];
+    const match = relations.find((rel) => {
+      if (cleanId && (rel?.artistId === cleanId || rel?.artist?.id === cleanId)) return true;
+      const relNorm = normalizeAlbumPart(rel?.artist?.normalizedName || rel?.artist?.name);
+      return Boolean(cleanNorm && relNorm === cleanNorm);
+    });
+    if (match) {
+      matchedCredit = true;
+      const role = String(match?.role || 'PRIMARY').toUpperCase();
+      if (role === 'PRIMARY') {
+        hasPrimaryCredit = true;
+        break;
+      }
+    }
+  }
+
+  return matchedCredit && !hasPrimaryCredit;
+}
+
+export function classifyRelease({
+  name,
+  albumId,
+  albumRecord,
+  tracks = [],
+  artistId = '',
+  artistNormalizedName = '',
+}) {
+  const appearsOn = isAppearsOnForArtist(tracks, artistId, artistNormalizedName);
+  const explicitType = String(albumRecord?.type || '').toUpperCase();
+  const isStandalone = !albumId || isGenericSingleAlbum(name);
+  const trackCount = Array.isArray(tracks) ? tracks.length : 0;
+  const totalDuration = (Array.isArray(tracks) ? tracks : []).reduce(
+    (sum, track) => sum + (Number(track?.duration) || 0),
+    0,
+  );
+
+  let label = 'Album';
+  let bucket = 'albums';
+
+  if (explicitType === 'SINGLE' || isStandalone) {
+    label = 'Single';
+    bucket = 'singles';
+  } else if (explicitType === 'EP') {
+    label = 'EP';
+    bucket = 'singles';
+  } else if (explicitType === 'COMPILATION') {
+    label = 'Compilation';
+    bucket = 'albums';
+  } else if (trackCount >= 7 || totalDuration >= 1800) {
+    label = 'Album';
+    bucket = 'albums';
+  } else if (trackCount >= 3) {
+    label = 'EP';
+    bucket = 'singles';
+  } else {
+    label = 'Single';
+    bucket = 'singles';
+  }
+
+  if (appearsOn) {
+    bucket = 'appearsOn';
+  }
+
+  return { label, bucket, appearsOn, isStandalone };
+}
+

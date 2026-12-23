@@ -8,7 +8,7 @@ import {
 
 import { useNavigate } from 'react-router-dom';
 import Icon from '../../components/Icons';
-import CoverImage from '../../components/CoverImage';
+import ArtistAvatar from '../../components/ArtistAvatar';
 import PageHeader from '../../components/PageHeader';
 import publicArtistsApi from '../../api/publicArtistsApi.js';
 import { useAppStore } from '../../store/appStore';
@@ -264,17 +264,17 @@ function Artists({ token }) {
     followPendingRef.current = true;
     setPendingId(artist.id);
     setError('');
+    // Update UI immediately, then confirm with the API.
+    updateArtistDiscovery(artist, shouldFollow);
 
     try {
       if (shouldFollow) {
         await publicArtistsApi.follow(token, artist.id);
-
-        updateArtistDiscovery(artist, true);
       } else {
         await publicArtistsApi.unfollow(token, artist.id);
-        updateArtistDiscovery(artist, false);
       }
     } catch (cause) {
+      updateArtistDiscovery(artist, !shouldFollow);
       setError(
         cause?.message ||
           'Unable to update followed artists.'
@@ -306,17 +306,11 @@ function Artists({ token }) {
           aria-label={`Open artist ${artist.name}`}
         >
           <span className="artist-card-cover">
-            {imageUrl ? (
-              <CoverImage
-                src={imageUrl}
-                token={token}
-              />
-            ) : (
-              <span className="artist-cover-placeholder">
-                <Icon name="user" />
-              </span>
-            )}
-
+            <ArtistAvatar
+              name={artist.name}
+              src={imageUrl}
+              token={token}
+            />
           </span>
 
           <strong

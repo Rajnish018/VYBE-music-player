@@ -32,7 +32,8 @@ router.get('/', authenticate, async (req: Request, res: Response) => {
       include: {
         track: {
           include: {
-            musicFiles: true
+            musicFiles: true,
+            sources: true,
           }
         }
       },

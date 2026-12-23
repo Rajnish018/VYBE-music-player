@@ -8,7 +8,9 @@ import {
 import Icon from '../../components/Icons';
 import CoverImage from '../../components/CoverImage';
 import EditSong from './EditSong';
-import PageHeader from '../../components/PageHeader';
+import { useFeedback } from '../../components/FeedbackProvider';
+import { adminSongsApi } from '../../api';
+import { formatAdminSongCount } from '../../utils/optimisticUpdates';
 
 import './ManageSongs.css';
 
@@ -39,70 +41,134 @@ function formatDuration(seconds) {
   )}`;
 }
 
-async function getErrorMessage(response, fallback) {
-  try {
-    const body = await response.json();
-
-    return (
-      body?.message ||
-      body?.error ||
-      fallback
-    );
-  } catch {
-    return fallback;
-  }
+function getSourceLabel(track) {
+  const hasMega = Array.isArray(track?.musicFiles) && track.musicFiles.some((file) => file?.megaNodeId);
+  const hasYoutube = Array.isArray(track?.sources) && track.sources.some((source) =>
+    String(source?.provider || '').toLowerCase() === 'youtube',
+  );
+  if (hasMega) return 'MEGA';
+  if (hasYoutube) return 'YouTube';
+  return '';
 }
 
 function ManageSongs({
-  tracks = [],
   token,
   onTracksChange,
+  onRefresh,
 }) {
+  const { confirm, showToast } = useFeedback();
   const [adminTracks, setAdminTracks] = useState([]);
   const [nextCursor, setNextCursor] = useState(null);
   const [catalogTotal, setCatalogTotal] = useState(0);
+  const [filteredTotal, setFilteredTotal] = useState(0);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState('');
-  const [selectedId, setSelectedId] =
-    useState(null);
-
+  const [selectedId, setSelectedId] = useState(null);
   const [query, setQuery] = useState('');
-
-  const [deleting, setDeleting] =
-    useState(false);
-  const [renditionActionId, setRenditionActionId] =
-    useState('');
-
-  const [visibleCount, setVisibleCount] =
-    useState(SONGS_PER_LOAD);
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const [renditionActionId, setRenditionActionId] = useState('');
 
   const loadMoreRef = useRef(null);
-  const requestRef = useRef(false);
+  const requestIdRef = useRef(0);
+  const abortRef = useRef(null);
+  const loadingMoreRef = useRef(false);
 
-  const fetchCatalogPage = useCallback(async (cursor = null, replace = false) => {
-    if (!token || requestRef.current) return;
-    requestRef.current = true;
+  // Debounce server-side search so we mirror Manage Artists cleanly.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(query.trim());
+    }, 300);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [query]);
+
+  const fetchCatalogPage = useCallback(async ({ cursor = null, replace = false, search = '' } = {}) => {
+    if (!token) {
+      setAdminTracks([]);
+      setNextCursor(null);
+      setCatalogTotal(0);
+      setFilteredTotal(0);
+      setHasLoaded(false);
+      return;
+    }
+
+    if (!replace && loadingMoreRef.current) {
+      return;
+    }
+
+    if (replace && abortRef.current) {
+      abortRef.current.abort();
+    }
+
+    const controller = new AbortController();
+    if (replace) {
+      abortRef.current = controller;
+    } else {
+      loadingMoreRef.current = true;
+    }
+
+    const requestId = ++requestIdRef.current;
     setCatalogLoading(true);
     setCatalogError('');
+
     try {
-      const params = new URLSearchParams({ limit: String(SONGS_PER_LOAD) });
-      if (cursor) params.set('cursor', cursor);
-      const response = await fetch(`/api/admin/tracks?${params}`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const data = await adminSongsApi.list(token, {
+        search,
+        cursor,
+        limit: SONGS_PER_LOAD,
+        signal: controller.signal,
       });
-      if (!response.ok) throw new Error(await getErrorMessage(response, 'Unable to load the music catalog.'));
-      const data = await response.json();
+
+      if (requestId !== requestIdRef.current) {
+        return;
+      }
+
       const page = Array.isArray(data?.tracks) ? data.tracks : [];
-      setAdminTracks((current) => replace ? page : [...current, ...page.filter((track) => !current.some((item) => item.id === track.id))]);
+      const nextTotal = Number.isFinite(Number(data?.total)) ? Number(data.total) : 0;
+      const nextFiltered = Number.isFinite(Number(data?.filteredTotal))
+        ? Number(data.filteredTotal)
+        : nextTotal;
+
+      setAdminTracks((current) =>
+        replace
+          ? page
+          : [...current, ...page.filter((track) => !current.some((item) => item.id === track.id))],
+      );
       setNextCursor(data?.nextCursor || null);
-      setCatalogTotal(Number.isFinite(Number(data?.total)) ? Number(data.total) : 0);
+      setCatalogTotal(nextTotal);
+      setFilteredTotal(nextFiltered);
+      setHasLoaded(true);
     } catch (error) {
+      if (error?.name === 'AbortError' || controller.signal.aborted) {
+        return;
+      }
+      if (requestId !== requestIdRef.current) {
+        return;
+      }
       setCatalogError(error?.message || 'Unable to load the music catalog.');
     } finally {
-      requestRef.current = false;
-      setCatalogLoading(false);
+      if (!replace) {
+        loadingMoreRef.current = false;
+      }
+      if (requestId === requestIdRef.current) {
+        setCatalogLoading(false);
+      }
     }
   }, [token]);
+
+  useEffect(() => {
+    fetchCatalogPage({ cursor: null, replace: true, search: debouncedQuery });
+
+    return () => {
+      if (abortRef.current) {
+        abortRef.current.abort();
+      }
+    };
+  }, [fetchCatalogPage, debouncedQuery]);
 
   const updateRendition = useCallback(async (track, rendition, action) => {
     const actionId = `${track.id}:${rendition.id}`;
@@ -110,19 +176,7 @@ function ManageSongs({
     setCatalogError('');
 
     try {
-      const response = await fetch(
-        `/api/admin/tracks/${encodeURIComponent(track.id)}/renditions/${encodeURIComponent(rendition.id)}/${action}`,
-        {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}` },
-        },
-      );
-      if (!response.ok) {
-        throw new Error(await getErrorMessage(
-          response,
-          `Unable to ${action} rendition processing.`,
-        ));
-      }
+      await adminSongsApi.updateRendition(token, track.id, rendition.id, action);
 
       const status = action === 'cancel' ? 'CANCELLED' : 'PENDING';
       setAdminTracks((current) => current.map((item) => item.id !== track.id
@@ -135,136 +189,57 @@ function ManageSongs({
                 : candidate,
             ),
           }));
+      showToast(
+        action === 'cancel' ? 'Rendition job cancelled.' : 'Rendition retry queued.',
+        { type: 'success' },
+      );
     } catch (error) {
-      setCatalogError(error?.message || `Unable to ${action} rendition processing.`);
+      const msg = error?.message || `Unable to ${action} rendition processing.`;
+      setCatalogError(msg);
+      showToast(msg, 'error');
     } finally {
       setRenditionActionId('');
     }
-  }, [token]);
+  }, [token, showToast]);
 
-  useEffect(() => {
-    setAdminTracks([]);
-    setNextCursor(null);
-    setCatalogTotal(0);
-    setVisibleCount(SONGS_PER_LOAD);
-    fetchCatalogPage(null, true);
-  }, [fetchCatalogPage]);
+  const hasSearch = Boolean(debouncedQuery);
+  const hasMore = Boolean(nextCursor);
 
-  const catalogTracks = adminTracks.length > 0 ? adminTracks : tracks;
-
-  /*
-   * =========================
-   * SEARCH
-   * =========================
-   */
-
-  const filteredTracks = useMemo(() => {
-    const search = query
-      .trim()
-      .toLowerCase();
-
-    if (!search) {
-      return catalogTracks;
-    }
-
-    return catalogTracks.filter((track) => {
-      const text = [
-        track?.title,
-        track?.artist,
-        track?.album,
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-
-      return text.includes(search);
-    });
-  }, [catalogTracks, query]);
-
-  /*
-   * =========================
-   * VISIBLE SONGS
-   * =========================
-   */
-
-  const visibleTracks = useMemo(() => {
-    return filteredTracks.slice(
-      0,
-      visibleCount,
-    );
-  }, [
-    filteredTracks,
-    visibleCount,
-  ]);
-
-  /*
-   * =========================
-   * CHECK MORE
-   * =========================
-   */
-
-  const hasMore = visibleCount < filteredTracks.length || Boolean(nextCursor);
-
-  /*
-   * =========================
-   * LOAD MORE
-   * =========================
-   */
+  const countDisplay = useMemo(
+    () => formatAdminSongCount({
+      hasLoaded,
+      total: catalogTotal,
+      filteredTotal,
+      hasSearch,
+    }),
+    [hasLoaded, catalogTotal, filteredTotal, hasSearch],
+  );
 
   const loadMore = useCallback(() => {
-    if (visibleCount < filteredTracks.length) {
-      setVisibleCount((current) => Math.min(current + SONGS_PER_LOAD, filteredTracks.length));
-    } else if (nextCursor && !catalogLoading) {
-      fetchCatalogPage(nextCursor);
+    if (nextCursor && !catalogLoading && !loadingMoreRef.current) {
+      fetchCatalogPage({ cursor: nextCursor, replace: false, search: debouncedQuery });
     }
-  }, [
-    hasMore,
-    filteredTracks.length,
-    visibleCount,
-    nextCursor,
-    catalogLoading,
-    fetchCatalogPage,
-  ]);
-
-  /*
-   * =========================
-   * INFINITE SCROLL
-   * =========================
-   */
+  }, [nextCursor, catalogLoading, fetchCatalogPage, debouncedQuery]);
 
   useEffect(() => {
-    const element =
-      loadMoreRef.current;
+    const element = loadMoreRef.current;
 
     if (!element || !hasMore) {
-      return;
+      return undefined;
     }
 
-    const observer =
-      new IntersectionObserver(
-        (entries) => {
-          const firstEntry =
-            entries[0];
-
-          if (
-            firstEntry.isIntersecting
-          ) {
-            loadMore();
-          }
-        },
-        {
-          root: null,
-
-          /*
-           * Start loading before the
-           * user reaches the absolute
-           * bottom of the page.
-           */
-          rootMargin: '500px',
-
-          threshold: 0,
-        },
-      );
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          loadMore();
+        }
+      },
+      {
+        root: null,
+        rootMargin: '500px',
+        threshold: 0,
+      },
+    );
 
     observer.observe(element);
 
@@ -273,61 +248,22 @@ function ManageSongs({
     };
   }, [loadMore, hasMore]);
 
-  /*
-   * =========================
-   * RESET ON SEARCH
-   * =========================
-   */
-
-  useEffect(() => {
-    setVisibleCount(
-      SONGS_PER_LOAD,
-    );
-  }, [query]);
-
-  /*
-   * =========================
-   * RESET WHEN TRACK DATA CHANGES
-   * =========================
-   */
-
-  useEffect(() => {
-    setVisibleCount(
-      SONGS_PER_LOAD,
-    );
-  }, [catalogTracks]);
-
-  /*
-   * =========================
-   * SELECTED TRACK
-   * =========================
-   */
-
   const selectedTrack = useMemo(
-    () =>
-      catalogTracks.find(
-        (track) =>
-          track.id === selectedId,
-      ) || null,
-    [catalogTracks, selectedId],
+    () => adminTracks.find((track) => track.id === selectedId) || null,
+    [adminTracks, selectedId],
   );
-
-  /*
-   * =========================
-   * DELETE SONG
-   * =========================
-   */
 
   async function deleteSong(track) {
     if (!track?.id || deleting) {
       return;
     }
 
-    const confirmed = window.confirm(
-      `Delete "${
-        track.title || 'this song'
-      }" permanently?\n\nThis will remove the audio, artwork, and database record.`,
-    );
+    const confirmed = await confirm({
+      title: 'Delete song permanently?',
+      message: `Delete "${track.title || 'this song'}" permanently?\n\nThis will remove the audio, artwork, and database record.`,
+      confirmLabel: 'Delete',
+      danger: true,
+    });
 
     if (!confirmed) {
       return;
@@ -336,61 +272,28 @@ function ManageSongs({
     setDeleting(true);
 
     try {
-      const response = await fetch(
-        `/api/admin/tracks/${track.id}`,
-        {
-          method: 'DELETE',
-
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        },
-      );
-
-      if (response.status === 401) {
-        throw new Error(
-          'Your session has expired.',
-        );
-      }
-
-      if (!response.ok) {
-        throw new Error(
-          await getErrorMessage(
-            response,
-            'Unable to delete song.',
-          ),
-        );
-      }
+      await adminSongsApi.delete(token, track.id);
 
       onTracksChange?.((current) =>
-        current.filter(
-          (item) =>
-            item.id !== track.id,
-        ),
+        current.filter((item) => item.id !== track.id),
       );
       setAdminTracks((current) => current.filter((item) => item.id !== track.id));
       setCatalogTotal((current) => Math.max(0, current - 1));
+      setFilteredTotal((current) => Math.max(0, current - 1));
 
-      if (
-        selectedId === track.id
-      ) {
+      if (selectedId === track.id) {
         setSelectedId(null);
       }
+      showToast(`Deleted "${track.title || 'song'}".`, { type: 'success' });
     } catch (error) {
-      window.alert(
-        error?.message ||
-          'Unable to delete song.',
+      showToast(
+        error?.message || 'Unable to delete song.',
+        'error',
       );
     } finally {
       setDeleting(false);
     }
   }
-
-  /*
-   * =========================
-   * EDIT
-   * =========================
-   */
 
   function openEditor(id) {
     setSelectedId(id);
@@ -398,13 +301,9 @@ function ManageSongs({
 
   function backToLibrary() {
     setSelectedId(null);
+    fetchCatalogPage({ cursor: null, replace: true, search: debouncedQuery });
+    onRefresh?.();
   }
-
-  /*
-   * =========================
-   * EDIT SONG SCREEN
-   * =========================
-   */
 
   if (selectedTrack) {
     return (
@@ -412,236 +311,137 @@ function ManageSongs({
         <EditSong
           track={selectedTrack}
           token={token}
-          onTracksChange={
-            onTracksChange
-          }
+          onTracksChange={onTracksChange}
           onBack={backToLibrary}
         />
       </section>
     );
   }
 
-  /*
-   * =========================
-   * MAIN PAGE
-   * =========================
-   */
-
   return (
     <section className="manage-songs-page">
-
-      {/* =========================
-          HEADER
-      ========================= */}
-
       <header className="manage-songs-header">
         <div>
-          <p className="eyebrow">
-            Administrator
-          </p>
-
-          <h1>
-            Manage Songs
-          </h1>
-
+          <p className="eyebrow">Administrator</p>
+          <h1>Manage Songs</h1>
           <p className="manage-songs-subtitle">
-            Manage metadata, artwork, audio
-            files, and your complete music
-            library.
+            Manage metadata, artwork, audio files, and your complete music catalog.
           </p>
         </div>
 
-        <div className="manage-songs-count">
-          <strong>
-            {catalogTotal || adminTracks.length || tracks.length}
-          </strong>
-
-          <span>
-            songs
-          </span>
+        <div className="manage-songs-count" aria-live="polite">
+          <strong>{countDisplay.headerCount}</strong>
+          <span>songs</span>
         </div>
       </header>
 
-      {/* =========================
-          TOOLBAR
-      ========================= */}
-
       <div className="library-toolbar">
-
         <div>
-          <span className="section-kicker">
-            Library
-          </span>
-
-          <h2>
-            All Songs
-          </h2>
-
-          <p>
-            Select a song to open the editor.
-          </p>
+          <span className="section-kicker">Catalog</span>
+          <h2>All Songs</h2>
+          <p>Select a song to edit details, artwork, or audio quality jobs.</p>
         </div>
 
         <div className="library-toolbar-right">
-
-          <span className="songs-total large">
-            {filteredTracks.length}
-            {' / '}
-            {catalogTotal || adminTracks.length || tracks.length}
+          <span className="songs-total large" aria-live="polite">
+            {countDisplay.toolbarRatio}
           </span>
 
           <div className="song-search">
             <Icon name="search" />
-
             <input
               type="search"
               value={query}
-              onChange={(event) =>
-                setQuery(
-                  event.target.value,
-                )
-              }
-              placeholder="Search songs..."
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search title, artist, album..."
               aria-label="Search songs"
             />
           </div>
-
         </div>
       </div>
 
-      {/* =========================
-          EMPTY STATE
-      ========================= */}
+      {catalogError ? (
+        <div className="manage-songs-error" role="alert">
+          {catalogError}
+        </div>
+      ) : null}
 
-      {filteredTracks.length === 0 ? (
+      {!hasLoaded && catalogLoading ? (
+        <div className="library-empty manage-songs-loading" role="status">
+          <span className="songs-loader" aria-hidden="true" />
+          <h3>Loading catalog…</h3>
+          <p>Fetching all songs from the server.</p>
+        </div>
+      ) : adminTracks.length === 0 ? (
         <div className="library-empty">
-
           <div className="empty-icon">
             <Icon name="music" />
           </div>
 
           <h3>
-            {(catalogTotal || adminTracks.length || tracks.length) === 0
-              ? 'No songs yet'
-              : 'No songs found'}
+            {catalogTotal === 0 ? 'No songs yet' : 'No songs found'}
           </h3>
 
           <p>
-            {(catalogTotal || adminTracks.length || tracks.length) === 0
+            {catalogTotal === 0
               ? 'Upload songs from the Admin Dashboard.'
-              : 'Try another search.'}
+              : 'Try a different title, artist, or album search.'}
           </p>
-
         </div>
       ) : (
         <>
-          {/* =========================
-              SONG GRID
-          ========================= */}
-
           <div className="songs-library-grid">
-
-            {visibleTracks.map(
-              (track) => (
-                <article
-                  key={track.id}
-                  className="song-library-card"
-                >
-
-                  {/* COVER */}
-
+            {adminTracks.map((track) => {
+              const sourceLabel = getSourceLabel(track);
+              return (
+                <article key={track.id} className="song-library-card">
                   <div className="song-library-cover">
-
                     {track.thumbnailUrl ? (
-                      <CoverImage
-                        src={
-                          track.thumbnailUrl
-                        }
-                        token={token}
-                      />
+                      <CoverImage src={track.thumbnailUrl} token={token} />
                     ) : (
                       <div className="song-cover-placeholder">
                         <Icon name="music" />
                       </div>
                     )}
 
-                    {/* ACTIONS */}
-
                     <div className="song-library-overlay">
-
                       <button
                         type="button"
                         className="song-card-action edit"
-                        onClick={() =>
-                          openEditor(
-                            track.id,
-                          )
-                        }
+                        onClick={() => openEditor(track.id)}
                       >
-                        <span>
-                          ✎
-                        </span>
-
+                        <Icon name="edit" />
                         Edit
                       </button>
 
                       <button
                         type="button"
                         className="song-card-action delete"
-                        onClick={() =>
-                          deleteSong(
-                            track,
-                          )
-                        }
+                        onClick={() => deleteSong(track)}
                         disabled={deleting}
                       >
-                        <span>
-                          ×
-                        </span>
-
+                        <Icon name="trash" />
                         Delete
                       </button>
-
                     </div>
                   </div>
 
-                  {/* INFO */}
-
                   <div className="song-library-info">
-
                     <div className="song-title-row">
-
-                      <h3>
-                        {track.title ||
-                          'Untitled'}
-                      </h3>
-
+                      <h3>{track.title || 'Untitled'}</h3>
                       {track.explicit ? (
-                        <span className="explicit-badge">
-                          E
-                        </span>
+                        <span className="explicit-badge" title="Explicit">E</span>
                       ) : null}
-
                     </div>
 
-                    <p>
-                      {track.artist ||
-                        'Unknown Artist'}
-                    </p>
+                    <p>{track.artist || 'Unknown Artist'}</p>
 
                     <div className="song-library-meta">
-
                       <span>
-                        {track.album ||
-                          'Single'}
+                        {track.album || 'Single'}
+                        {sourceLabel ? ` · ${sourceLabel}` : ''}
                       </span>
-
-                      <span>
-                        {formatDuration(
-                          track.duration,
-                        )}
-                      </span>
-
+                      <span>{formatDuration(track.duration)}</span>
                     </div>
 
                     <div className="rendition-status-list" aria-label="Audio rendition status">
@@ -682,56 +482,28 @@ function ManageSongs({
                         );
                       })}
                     </div>
-
                   </div>
-
                 </article>
-              ),
-            )}
-
+              );
+            })}
           </div>
 
-          {/* =========================
-              LOAD MORE SENTINEL
-          ========================= */}
-
-          {hasMore && (
-            <div
-              ref={loadMoreRef}
-              className="songs-load-more"
-              aria-hidden="true"
-            >
+          {hasMore ? (
+            <div ref={loadMoreRef} className="songs-load-more" aria-hidden="true">
               <span className="songs-loader" />
-
               <span>
                 {catalogLoading ? 'Loading more songs...' : 'Scroll to load more songs...'}
               </span>
             </div>
-          )}
+          ) : null}
 
-          {/* =========================
-              ALL LOADED
-          ========================= */}
-
-          {catalogError ? <div className="songs-load-end">{catalogError}</div> : null}
-
-          {!hasMore &&
-            filteredTracks.length >
-              SONGS_PER_LOAD && (
-              <div className="songs-load-end">
-                <span>
-                  All{' '}
-                  {
-                    filteredTracks.length
-                  }{' '}
-                  songs loaded
-                </span>
-              </div>
-            )}
-
+          {!hasMore && adminTracks.length > SONGS_PER_LOAD ? (
+            <div className="songs-load-end">
+              <span>All {hasSearch ? filteredTotal : catalogTotal} songs loaded</span>
+            </div>
+          ) : null}
         </>
       )}
-
     </section>
   );
 }

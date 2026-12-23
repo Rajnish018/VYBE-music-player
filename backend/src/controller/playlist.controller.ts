@@ -30,7 +30,12 @@ export const getPlaylists = async (
         playlistTracks: {
           orderBy: { order: 'asc' },
           include: {
-            track: true,
+            track: {
+              include: {
+                musicFiles: true,
+                sources: true,
+              },
+            },
           },
         },
       },
@@ -143,7 +148,12 @@ export const getPlaylistById = async (
         playlistTracks: {
           orderBy: { order: 'asc' },
           include: {
-            track: true,
+            track: {
+              include: {
+                musicFiles: true,
+                sources: true,
+              },
+            },
           },
         },
       },
@@ -387,7 +397,12 @@ export const addTrackToPlaylist = async (
         order,
       },
       include: {
-        track: true,
+        track: {
+          include: {
+            musicFiles: true,
+            sources: true,
+          },
+        },
       },
     });
     await redisService.delByPattern(`recommendations:user:${userId}:*`);

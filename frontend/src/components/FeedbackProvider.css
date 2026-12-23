@@ -1,0 +1,137 @@
+.aura-toast-stack {
+  position: fixed;
+  right: 18px;
+  bottom: 112px;
+  z-index: 1500;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: min(360px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.aura-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong, rgba(255, 255, 255, 0.16));
+  background: var(--surface, #181b1f);
+  color: var(--text, #f7f3ea);
+  font-size: 0.84rem;
+  line-height: 1.35;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.38);
+}
+
+.aura-toast-error {
+  border-color: var(--toast-error-border);
+  background: var(--toast-error-bg);
+  color: var(--toast-error-text);
+}
+
+.aura-toast-success {
+  border-color: rgba(224, 179, 84, 0.48);
+}
+
+.aura-toast-close {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.72;
+  font-size: 1.05rem;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+.aura-toast-close:hover {
+  opacity: 1;
+}
+
+.aura-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1600;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.62);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.aura-confirm-dialog {
+  width: min(420px, 100%);
+  padding: 22px;
+  border-radius: 14px;
+  border: 1px solid var(--line-strong, rgba(255, 255, 255, 0.16));
+  background: var(--surface, #181b1f);
+  color: var(--text, #f7f3ea);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.48);
+}
+
+.aura-confirm-dialog h2 {
+  margin: 0 0 10px;
+  font-size: 1.08rem;
+  font-weight: 700;
+}
+
+.aura-confirm-dialog p {
+  margin: 0 0 20px;
+  color: var(--muted, #b4aea3);
+  font-size: 0.9rem;
+  line-height: 1.45;
+  white-space: pre-line;
+}
+
+.aura-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.aura-confirm-btn {
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 8px 16px;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.aura-confirm-cancel {
+  border-color: var(--line-strong, rgba(255, 255, 255, 0.18));
+  background: transparent;
+  color: var(--text, #f7f3ea);
+}
+
+.aura-confirm-cancel:hover {
+  background: var(--surface-soft);
+}
+
+.aura-confirm-primary {
+  background: var(--accent, #e0b354);
+  color: #17120a;
+}
+
+.aura-confirm-danger {
+  background: #d94c4c;
+  color: #fff;
+}
+
+.aura-confirm-danger:hover {
+  background: #c43f3f;
+}
+
+@media (max-width: 760px) {
+  .aura-toast-stack {
+    right: 12px;
+    left: 12px;
+    bottom: 148px;
+    max-width: none;
+  }
+}

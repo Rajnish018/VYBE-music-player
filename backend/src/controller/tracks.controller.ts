@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import {
   AudioRenditionStatus,
   Prisma,
@@ -61,7 +63,12 @@ import {
   AudioUploadValidationError,
   validateAudioUploadFile,
 } from '../services/audioUploadValidationService';
-import { youtubeService } from '../services/youtubeService';
+import {
+  resolveYouTubeAudio,
+  YoutubeAvailabilityError,
+  youtubeService,
+  YouTubeStreamError,
+} from '../services/youtubeService';
 
 // Shared YouTube process helper used by the user-facing import endpoint.
 const execFileAsync = promisify(execFile);
@@ -4026,27 +4033,186 @@ function normalizeYouTubeArtist(value: string): string {
     .trim();
 }
 
+const MAX_YOUTUBE_IMPORT_BYTES = 100 * 1024 * 1024;
+const YOUTUBE_DOWNLOAD_USER_AGENT =
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+let ytDlpImportAvailable: boolean | null = null;
+
+class YouTubeImportError extends Error {
+  constructor(
+    message: string,
+    public readonly statusCode: number = 502,
+  ) {
+    super(message);
+    this.name = 'YouTubeImportError';
+  }
+}
+
+function getRawAudioExtension(mimeType: string | null): string {
+  const normalized = String(mimeType || '').toLowerCase();
+  if (normalized.includes('webm') || normalized.includes('opus')) return '.webm';
+  if (normalized.includes('mpeg') || normalized.includes('mp3')) return '.mp3';
+  if (normalized.includes('ogg')) return '.ogg';
+  if (normalized.includes('mp4') || normalized.includes('m4a')) return '.m4a';
+  return '.audio';
+}
+
+async function downloadStreamToFile(
+  streamUrl: string,
+  destinationPath: string,
+): Promise<number> {
+  const response = await fetch(streamUrl, {
+    headers: {
+      'User-Agent': YOUTUBE_DOWNLOAD_USER_AGENT,
+      Accept: '*/*',
+      'Accept-Encoding': 'identity',
+    },
+    signal: AbortSignal.timeout(120_000),
+  });
+
+  if (!response.ok || !response.body) {
+    throw new YouTubeImportError(
+      response.status === 403 || response.status === 429
+        ? "This YouTube track can't be saved to your library right now because YouTube blocked the audio download. You can still play it directly."
+        : `YouTube audio download failed (HTTP ${response.status}).`,
+      response.status === 403 || response.status === 429 ? 422 : 502,
+    );
+  }
+
+  const contentLength = Number(response.headers.get('content-length') || 0);
+  if (Number.isFinite(contentLength) && contentLength > MAX_YOUTUBE_IMPORT_BYTES) {
+    throw new YouTubeImportError(
+      'This YouTube track is too large to import into your library.',
+      413,
+    );
+  }
+
+  let downloadedBytes = 0;
+  const nodeReadable = Readable.fromWeb(
+    response.body as import('node:stream/web').ReadableStream<Uint8Array>,
+  );
+  nodeReadable.on('data', (chunk: Buffer) => {
+    downloadedBytes += chunk.length;
+    if (downloadedBytes > MAX_YOUTUBE_IMPORT_BYTES) {
+      nodeReadable.destroy(
+        new YouTubeImportError(
+          'This YouTube track is too large to import into your library.',
+          413,
+        ),
+      );
+    }
+  });
+
+  await pipeline(nodeReadable, fs.createWriteStream(destinationPath));
+
+  if (downloadedBytes === 0) {
+    throw new YouTubeImportError('YouTube returned an empty audio stream.', 502);
+  }
+
+  return downloadedBytes;
+}
+
+async function transcodeToMp3(inputPath: string, outputPath: string): Promise<void> {
+  const ffmpegPath = process.env.FFMPEG_PATH || 'ffmpeg';
+  try {
+    await execFileAsync(
+      ffmpegPath,
+      [
+        '-y',
+        '-i',
+        inputPath,
+        '-vn',
+        '-acodec',
+        'libmp3lame',
+        '-q:a',
+        '0',
+        outputPath,
+      ],
+      {
+        maxBuffer: 10 * 1024 * 1024,
+      },
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      throw new YouTubeImportError(
+        'Audio conversion is currently unavailable on the server.',
+        503,
+      );
+    }
+    throw error;
+  }
+}
+
 async function downloadYouTubeAudio(youtubeId: string, outputPath: string): Promise<string> {
   const youtubeUrl = `https://www.youtube.com/watch?v=${youtubeId}`;
   const outputTemplate = outputPath.replace(/\.mp3$/i, '.%(ext)s');
-  await execFileAsync('yt-dlp', [
-    '--js-runtimes',
-    'node',
-    '--no-playlist',
-    '--no-warnings',
-    '--extract-audio',
-    '--audio-format',
-    'mp3',
-    '--audio-quality',
-    '0',
-    '--output',
-    outputTemplate,
-    youtubeUrl,
-  ], {
-    maxBuffer: 10 * 1024 * 1024,
-  });
-  if (!fs.existsSync(outputPath)) {
-    throw new Error('yt-dlp completed but the MP3 file was not created.');
+  const ytDlpCommand = process.env.YTDLP_COMMAND || 'yt-dlp';
+
+  if (ytDlpImportAvailable !== false) {
+    try {
+      await execFileAsync(ytDlpCommand, [
+        '--js-runtimes',
+        'node',
+        '--no-playlist',
+        '--no-warnings',
+        '--extract-audio',
+        '--audio-format',
+        'mp3',
+        '--audio-quality',
+        '0',
+        '--output',
+        outputTemplate,
+        youtubeUrl,
+      ], {
+        maxBuffer: 10 * 1024 * 1024,
+      });
+      ytDlpImportAvailable = true;
+      if (fs.existsSync(outputPath)) {
+        return outputPath;
+      }
+      throw new Error('yt-dlp completed but the MP3 file was not created.');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        ytDlpImportAvailable = false;
+        console.warn('[YouTube Import] yt-dlp not installed; falling back to youtubei.js + ffmpeg.');
+      } else {
+        throw error;
+      }
+    }
+  }
+
+  const stream = await resolveYouTubeAudio(youtubeId, 'high');
+  if (!stream?.url) {
+    throw new YouTubeImportError(
+      'Unable to resolve a downloadable audio stream for this YouTube video.',
+      502,
+    );
+  }
+
+  const rawExt = getRawAudioExtension(stream.mimeType);
+  const rawTempPath = outputPath.replace(/\.mp3$/i, `.raw${rawExt}`);
+  try {
+    console.log(`[YouTube Import] Fallback downloading ${youtubeId} via ${stream.source}`);
+    const bytes = await downloadStreamToFile(stream.url, rawTempPath);
+    console.log(`[YouTube Import] Fallback downloaded ${bytes} bytes (${stream.mimeType || 'unknown'})`);
+
+    if (rawExt === '.mp3') {
+      fs.renameSync(rawTempPath, outputPath);
+    } else {
+      await transcodeToMp3(rawTempPath, outputPath);
+    }
+  } finally {
+    if (fs.existsSync(rawTempPath)) {
+      try {
+        fs.unlinkSync(rawTempPath);
+      } catch (cleanupError) {
+        console.warn('[YouTube Import] Failed to remove temporary raw audio:', cleanupError);
+      }
+    }
+  }
+
+  if (!fs.existsSync(outputPath) || fs.statSync(outputPath).size === 0) {
+    throw new YouTubeImportError('Audio conversion failed to produce an MP3 file.', 502);
   }
   return outputPath;
 }
@@ -4114,9 +4280,20 @@ export async function getUserLibrary(req: Request, res: Response) {
       where: {
         userId,
         track: {
-          musicFiles: {
-            some: {},
-          },
+          OR: [
+            {
+              musicFiles: {
+                some: {},
+              },
+            },
+            {
+              sources: {
+                some: {
+                  provider: 'youtube',
+                },
+              },
+            },
+          ],
         },
       },
       include: {
@@ -4158,9 +4335,49 @@ export async function getUserLibrary(req: Request, res: Response) {
 }
 
 const albumTrackInclude = {
-  musicFiles: true,
-  sources: true,
-  artists: { include: { artist: true } },
+  albumRecord: {
+    select: {
+      id: true,
+      name: true,
+      albumArtist: true,
+      type: true,
+      releaseYear: true,
+      releaseDate: true,
+      thumbnailUrl: true,
+    },
+  },
+  musicFiles: {
+    select: {
+      id: true,
+      fileName: true,
+      mimeType: true,
+    },
+  },
+  sources: {
+    select: {
+      id: true,
+      provider: true,
+      sourceId: true,
+      sourceUrl: true,
+    },
+  },
+  artists: {
+    select: {
+      artistId: true,
+      role: true,
+      position: true,
+      artist: {
+        select: {
+          id: true,
+          name: true,
+          normalizedName: true,
+          slug: true,
+          coverUrl: true,
+        },
+      },
+    },
+    orderBy: { position: 'asc' },
+  },
 } satisfies Prisma.TrackInclude;
 
 function albumWhere(albumKey: string, artistId?: string, albumArtist?: string, releaseYear?: number): Prisma.TrackWhereInput {
@@ -4191,7 +4408,8 @@ function albumWhere(albumKey: string, artistId?: string, albumArtist?: string, r
  */
 export async function getAlbumByKey(req: Request, res: Response) {
   try {
-    const visibleTracks = playableTrackWhere(req.user!.id);
+    const userId = req.user!.id;
+    const visibleTracks = playableTrackWhere(userId);
     const albumKey = String(req.params.albumKey || '').trim();
     const queryValidation = parseAlbumLookupQuery(req.query);
     if (!queryValidation.valid) {
@@ -4212,6 +4430,19 @@ export async function getAlbumByKey(req: Request, res: Response) {
       });
     }
 
+    const cacheVariant = [
+      normalizeAlbumIdentityPart(albumKey),
+      albumId || '',
+      artistId || '',
+      albumArtist ? normalizeAlbumIdentityPart(albumArtist) : '',
+      releaseYear || '',
+    ].join('|');
+    const cacheKey = redisKeys.albumDetail(userId, cacheVariant);
+    const cached = await redisService.getJson<{ album: Record<string, unknown> }>(cacheKey);
+    if (cached?.album) {
+      return res.json(cached);
+    }
+
     if (albumId) {
       const albumRecord = await prisma.album.findUnique({
         where: { id: albumId },
@@ -4230,40 +4461,49 @@ export async function getAlbumByKey(req: Request, res: Response) {
       let detailTracks = albumRecord.tracks;
       let detailAlbumArtist = albumRecord.albumArtist;
 
-      // Older Album rows used each song's performer as albumArtist. For
-      // confirmed compilations, use the shared release metadata to keep
-      // stale Album IDs working while returning the full track listing.
-      if (albumRecord.releaseYear && albumRecord.publisher
-        && albumRecord.tracks.every((track) => !track.albumArtist?.trim())) {
-        const compilationTracks = await prisma.track.findMany({
+      // Older imports created multiple Album rows per soundtrack when tracks
+      // had inconsistent albumArtist strings or publisher/copyright casing.
+      // Only run this fallback when a canonical album looks truncated (<= 1 track).
+      if (detailTracks.length <= 1 && albumRecord.releaseYear && (albumRecord.publisher?.trim() || albumRecord.copyright?.trim())) {
+        const metadataFilters: Prisma.TrackWhereInput[] = [];
+        if (albumRecord.publisher?.trim()) {
+          metadataFilters.push({ publisher: { equals: albumRecord.publisher.trim(), mode: 'insensitive' } });
+        }
+        if (albumRecord.copyright?.trim()) {
+          metadataFilters.push({ copyright: { equals: albumRecord.copyright.trim(), mode: 'insensitive' } });
+        }
+        const siblingTracks = await prisma.track.findMany({
           where: {
             album: { equals: albumRecord.name, mode: 'insensitive' },
             releaseYear: albumRecord.releaseYear,
-            publisher: albumRecord.publisher,
-            copyright: albumRecord.copyright,
-            OR: [{ albumArtist: null }, { albumArtist: '' }],
-            AND: [visibleTracks],
+            AND: [visibleTracks, ...metadataFilters],
           },
           include: albumTrackInclude,
           orderBy: [{ discNumber: 'asc' }, { trackNumber: 'asc' }, { title: 'asc' }],
         });
-        const performers = new Set(compilationTracks.map((track) => normalizeAlbumIdentityPart(track.normalizedArtist)));
-        if (compilationTracks.length > detailTracks.length && performers.size > 1) {
-          detailTracks = compilationTracks;
+        const performers = new Set(
+          siblingTracks.map((track) => normalizeAlbumIdentityPart(track.normalizedArtist)),
+        );
+        if (siblingTracks.length > detailTracks.length && performers.size > 1) {
+          detailTracks = siblingTracks;
           detailAlbumArtist = 'Various Artists';
         }
       }
       if (!detailTracks.length) return res.status(404).json({ error: 'Album not found.' });
-      return res.json({
+      const payload = {
         album: {
           id: albumRecord.id,
           name: albumRecord.name,
           albumArtist: detailAlbumArtist,
+          type: albumRecord.type,
           releaseYear: albumRecord.releaseYear,
+          releaseDate: albumRecord.releaseDate,
           thumbnailUrl: albumRecord.thumbnailUrl,
           tracks: detailTracks,
         },
-      });
+      };
+      await redisService.setJson(cacheKey, payload, redisTtl.albums);
+      return res.json(payload);
     }
 
     let effectiveAlbumArtist = albumArtist;
@@ -4289,16 +4529,20 @@ export async function getAlbumByKey(req: Request, res: Response) {
           },
         });
         if (albumRecord?.tracks.length) {
-          return res.json({
+          const payload = {
             album: {
               id: albumRecord.id,
               name: albumRecord.name,
               albumArtist: albumRecord.albumArtist,
+              type: albumRecord.type,
               releaseYear: albumRecord.releaseYear,
+              releaseDate: albumRecord.releaseDate,
               thumbnailUrl: albumRecord.thumbnailUrl,
               tracks: albumRecord.tracks,
-            }
-          });
+            },
+          };
+          await redisService.setJson(cacheKey, payload, redisTtl.albums);
+          return res.json(payload);
         }
       }
       effectiveAlbumArtist = seedTrack?.albumArtist?.trim() || undefined;
@@ -4324,7 +4568,24 @@ export async function getAlbumByKey(req: Request, res: Response) {
       });
     }
     if (!tracks.length) return res.status(404).json({ error: 'Album not found.' });
-    return res.json({ album: { name: tracks[0].album || albumKey, tracks } });
+    const firstAlbumRecord = tracks.find((t) => t.albumRecord)?.albumRecord;
+    const distinctArtists = new Set(tracks.map((t) => normalizeAlbumIdentityPart(t.normalizedArtist)));
+    const payload = {
+      album: {
+        ...(firstAlbumRecord ? {
+          id: firstAlbumRecord.id,
+          type: firstAlbumRecord.type,
+          releaseYear: firstAlbumRecord.releaseYear,
+          releaseDate: firstAlbumRecord.releaseDate,
+          thumbnailUrl: firstAlbumRecord.thumbnailUrl,
+          albumArtist: distinctArtists.size > 1 && !firstAlbumRecord.albumArtist ? 'Various Artists' : firstAlbumRecord.albumArtist,
+        } : {}),
+        name: firstAlbumRecord?.name || tracks[0].album || albumKey,
+        tracks,
+      },
+    };
+    await redisService.setJson(cacheKey, payload, redisTtl.albums);
+    return res.json(payload);
   } catch (error) {
     if (isDatabaseUnavailable(error)) {
       console.warn('Fetch album temporarily unavailable: database connection failed.');
@@ -4467,45 +4728,143 @@ export async function searchTracks(req: Request, res: Response) {
     }
     /*
     * ========================================================
-    * Library search
+    * Library search (songs, albums, artists)
     * ========================================================
     */
-    const tracks = await prisma.track.findMany({
+    const includeMeta =
+      req.query.includeMeta === '1' || req.query.includeMeta === 'true';
+
+    const trackSearchPromise = prisma.track.findMany({
       where: {
+        status: 'ACTIVE',
         musicFiles: {
           some: {},
         },
         OR: [
+          { normalizedTitle: { contains: cleanQuery } },
+          { normalizedArtist: { contains: cleanQuery } },
+          { title: { contains: query, mode: 'insensitive' } },
+          { artist: { contains: query, mode: 'insensitive' } },
+          { album: { contains: query, mode: 'insensitive' } },
+          { albumArtist: { contains: query, mode: 'insensitive' } },
+          { movie: { contains: query, mode: 'insensitive' } },
+          { albumRecord: { is: { normalizedName: { contains: cleanQuery } } } },
           {
-            normalizedTitle: {
-              contains: cleanQuery,
-            },
-          },
-          {
-            normalizedArtist: {
-              contains: cleanQuery,
-            },
-          },
-          {
-            title: {
-              contains: query,
-              mode: 'insensitive',
-            },
-          },
-          {
-            artist: {
-              contains: query,
-              mode: 'insensitive',
+            artists: {
+              some: {
+                artist: {
+                  OR: [
+                    { normalizedName: { contains: cleanQuery } },
+                    { name: { contains: query, mode: 'insensitive' } },
+                  ],
+                },
+              },
             },
           },
         ],
       },
-      take: 20,
-      include: { albumRecord: true },
+      take: 24,
+      orderBy: [{ popularityScore: 'desc' }, { title: 'asc' }],
+      include: {
+        albumRecord: {
+          select: {
+            id: true,
+            name: true,
+            albumArtist: true,
+            type: true,
+            releaseYear: true,
+            releaseDate: true,
+            thumbnailUrl: true,
+          },
+        },
+        artists: {
+          select: {
+            artistId: true,
+            role: true,
+            position: true,
+            artist: {
+              select: {
+                id: true,
+                name: true,
+                normalizedName: true,
+                slug: true,
+                coverUrl: true,
+              },
+            },
+          },
+          orderBy: { position: 'asc' },
+        },
+      },
     });
-    return res
-      .status(200)
-      .json(tracks);
+
+    if (!includeMeta) {
+      const tracks = await trackSearchPromise;
+      return res.status(200).json(tracks);
+    }
+
+    const [tracks, albums, artists] = await Promise.all([
+      trackSearchPromise,
+      prisma.album.findMany({
+        where: {
+          status: 'PUBLISHED',
+          tracks: {
+            some: {
+              status: 'ACTIVE',
+              musicFiles: { some: {} },
+            },
+          },
+          OR: [
+            { normalizedName: { contains: cleanQuery } },
+            { name: { contains: query, mode: 'insensitive' } },
+            { normalizedAlbumArtist: { contains: cleanQuery } },
+            { albumArtist: { contains: query, mode: 'insensitive' } },
+            { movie: { contains: query, mode: 'insensitive' } },
+          ],
+        },
+        take: 10,
+        orderBy: [{ releaseYear: 'desc' }, { name: 'asc' }],
+        select: {
+          id: true,
+          name: true,
+          albumArtist: true,
+          type: true,
+          releaseYear: true,
+          releaseDate: true,
+          thumbnailUrl: true,
+          _count: {
+            select: {
+              tracks: {
+                where: {
+                  status: 'ACTIVE',
+                  musicFiles: { some: {} },
+                },
+              },
+            },
+          },
+        },
+      }),
+      prisma.artist.findMany({
+        where: {
+          status: 'PUBLISHED',
+          OR: [
+            { normalizedName: { contains: cleanQuery } },
+            { name: { contains: query, mode: 'insensitive' } },
+          ],
+        },
+        take: 10,
+        orderBy: [{ verified: 'desc' }, { name: 'asc' }],
+        select: {
+          id: true,
+          name: true,
+          normalizedName: true,
+          slug: true,
+          coverUrl: true,
+          verified: true,
+        },
+      }),
+    ]);
+
+    return res.status(200).json({ tracks, albums, artists });
   }
   catch (error) {
     console.error('Search tracks error:', error);
@@ -4573,10 +4932,138 @@ export async function saveYouTubeTrack(req: Request, res: Response) {
     *
     * Do not download again.
     */
-    if (existingSource?.track
-      ?.musicFiles
-      ?.length) {
-      const track = existingSource.track;
+    const hintTitle =
+      typeof req.body?.title === 'string' &&
+      req.body.title.trim() &&
+      req.body.title.trim() !== 'Untitled video'
+        ? req.body.title.trim().slice(0, 180)
+        : '';
+    const hintArtist =
+      typeof req.body?.artist === 'string' &&
+      req.body.artist.trim() &&
+      req.body.artist.trim().toLowerCase() !== 'unknown artist'
+        ? req.body.artist.trim().slice(0, 120)
+        : '';
+    const rawHintDuration = Number(req.body?.duration);
+    const hintDuration =
+      Number.isFinite(rawHintDuration) &&
+      rawHintDuration > 0 &&
+      rawHintDuration <= 86400
+        ? Math.round(rawHintDuration)
+        : 0;
+    const hintThumbnailUrl =
+      typeof req.body?.thumbnailUrl === 'string' &&
+      req.body.thumbnailUrl.trim().startsWith('https://')
+        ? req.body.thumbnailUrl.trim().slice(0, 500)
+        : '';
+
+    if (existingSource?.track) {
+      let track = existingSource.track;
+      const linkedOnly = !track.musicFiles?.length;
+      const hasStaleMeta =
+        !track.title ||
+        track.title === 'Untitled video' ||
+        !track.artist ||
+        track.artist.toLowerCase() === 'unknown artist' ||
+        !track.thumbnailUrl ||
+        (!track.duration && hintDuration > 0);
+
+      if (hasStaleMeta) {
+        try {
+          const freshMeta = await youtubeService.getVideoMetadata(youtubeId);
+          const nextTitle =
+            (freshMeta?.title && freshMeta.title !== 'Untitled video'
+              ? freshMeta.title
+              : '') ||
+            hintTitle ||
+            track.title;
+          const nextArtist =
+            (freshMeta?.channelTitle &&
+            freshMeta.channelTitle.toLowerCase() !== 'unknown artist'
+              ? freshMeta.channelTitle
+              : '') ||
+            hintArtist ||
+            track.artist;
+          const nextDuration =
+            Math.max(0, Math.round(Number(freshMeta?.duration) || 0)) ||
+            track.duration ||
+            hintDuration;
+          const nextThumb =
+            freshMeta?.thumbnailUrl ||
+            hintThumbnailUrl ||
+            track.thumbnailUrl ||
+            null;
+
+          if (
+            nextTitle !== track.title ||
+            nextArtist !== track.artist ||
+            nextDuration !== track.duration ||
+            nextThumb !== track.thumbnailUrl
+          ) {
+            const nextNormTitle = normalizeYouTubeTitle(nextTitle) || track.normalizedTitle;
+            const nextNormArtist = normalizeYouTubeArtist(nextArtist) || track.normalizedArtist;
+            await prisma.track.update({
+              where: { id: track.id },
+              data: {
+                title: nextTitle,
+                normalizedTitle: nextNormTitle,
+                artist: nextArtist,
+                normalizedArtist: nextNormArtist,
+                duration: nextDuration,
+                thumbnailUrl: nextThumb,
+              },
+            });
+
+            if (nextArtist && nextArtist.toLowerCase() !== 'unknown artist' && nextNormArtist) {
+              const healedArtistId = crypto.randomUUID();
+              const healedArtist = await prisma.artist.upsert({
+                where: { normalizedName: nextNormArtist },
+                create: {
+                  id: healedArtistId,
+                  name: nextArtist,
+                  normalizedName: nextNormArtist,
+                  slug: createArtistSlug(nextArtist, healedArtistId),
+                },
+                update: {},
+              });
+              await prisma.trackArtist.deleteMany({
+                where: {
+                  trackId: track.id,
+                  artist: { normalizedName: 'unknown artist' },
+                },
+              });
+              await prisma.trackArtist.upsert({
+                where: {
+                  trackId_artistId: {
+                    trackId: track.id,
+                    artistId: healedArtist.id,
+                  },
+                },
+                create: {
+                  trackId: track.id,
+                  artistId: healedArtist.id,
+                },
+                update: {},
+              });
+            }
+
+            const refreshed = await prisma.track.findUnique({
+              where: { id: track.id },
+              include: {
+                musicFiles: true,
+                sources: true,
+                artists: { include: { artist: true } },
+              },
+            });
+            if (refreshed) {
+              track = refreshed;
+            }
+          }
+        } catch (refreshError) {
+          console.warn('[YouTube Import] Metadata refresh skipped:', refreshError);
+        }
+      }
+
       const userTrack = await prisma.userTrack.upsert({
         where: {
           userId_trackId: {
@@ -4593,9 +5080,12 @@ export async function saveYouTubeTrack(req: Request, res: Response) {
       return res
         .status(200)
         .json({
-          message: 'Track saved to your library',
+          message: linkedOnly
+            ? 'Track saved to your library (streams via YouTube)'
+            : 'Track saved to your library',
           saved: true,
           existing: true,
+          linkedOnly,
           youtubeId,
           userTrack,
           track,
@@ -4612,11 +5102,19 @@ export async function saveYouTubeTrack(req: Request, res: Response) {
           error: 'Unable to retrieve YouTube video metadata',
         });
     }
-    const title = String(metadata.title ||
-      '').trim() ||
+    const serverTitle = String(metadata.title || '').trim();
+    const serverArtist = String(metadata.channelTitle || '').trim();
+    const title =
+      (serverTitle && serverTitle !== 'Untitled video' ? serverTitle : '') ||
+      hintTitle ||
+      serverTitle ||
       'Untitled YouTube Track';
-    const artist = String(metadata.channelTitle ||
-      '').trim() ||
+    const artist =
+      (serverArtist && serverArtist.toLowerCase() !== 'unknown artist'
+        ? serverArtist
+        : '') ||
+      hintArtist ||
+      serverArtist ||
       'Unknown Artist';
     const normalizedTitle = normalizeYouTubeTitle(title);
     const normalizedArtist = normalizeYouTubeArtist(artist);
@@ -4628,7 +5126,13 @@ export async function saveYouTubeTrack(req: Request, res: Response) {
           error: 'YouTube metadata does not contain a usable title and artist.',
         });
     }
-    const duration = Math.max(0, Math.round(Number(metadata.duration) || 0));
+    const duration =
+      Math.max(0, Math.round(Number(metadata.duration) || 0)) ||
+      hintDuration;
+    const resolvedThumbnailUrl =
+      metadata.thumbnailUrl ||
+      hintThumbnailUrl ||
+      `https://i.ytimg.com/vi/${youtubeId}/hqdefault.jpg`;
     const sourceUrl = `https://www.youtube.com/watch?v=${youtubeId}`;
     /* ======================================================
     * 4. Create temporary directory
@@ -4644,7 +5148,130 @@ export async function saveYouTubeTrack(req: Request, res: Response) {
     * 5. Download YouTube audio
     * ====================================================== */
     console.log(`[YouTube Import] Downloading ${youtubeId}`);
-    await downloadYouTubeAudio(youtubeId, tempAudioPath);
+    try {
+      await downloadYouTubeAudio(youtubeId, tempAudioPath);
+    } catch (downloadError) {
+      const isBotOrBlocked =
+        (downloadError instanceof YouTubeStreamError &&
+          downloadError.code === 'YOUTUBE_BOT_CHECK') ||
+        (downloadError instanceof YouTubeImportError &&
+          downloadError.statusCode === 422);
+
+      if (!isBotOrBlocked) {
+        throw downloadError;
+      }
+
+      console.warn(
+        `[YouTube Import] Direct audio download blocked for ${youtubeId}; saving as YouTube-linked library track.`,
+      );
+
+      const linkedTrackId = crypto.randomUUID();
+      createdTrackId = linkedTrackId;
+      createdTrack = true;
+
+      await prisma.track.create({
+        data: {
+          id: linkedTrackId,
+          ownerId: userId,
+          title,
+          normalizedTitle,
+          artist,
+          normalizedArtist,
+          album: 'Single',
+          albumId: null,
+          duration,
+          thumbnailUrl: resolvedThumbnailUrl,
+        },
+      });
+
+      await prisma.trackSource.upsert({
+        where: {
+          provider_sourceId: {
+            provider: 'youtube',
+            sourceId: youtubeId,
+          },
+        },
+        create: {
+          trackId: linkedTrackId,
+          provider: 'youtube',
+          sourceId: youtubeId,
+          sourceUrl,
+        },
+        update: {
+          trackId: linkedTrackId,
+          sourceUrl,
+        },
+      });
+
+      const linkedArtistId = crypto.randomUUID();
+      const linkedArtist = await prisma.artist.upsert({
+        where: {
+          normalizedName: normalizedArtist,
+        },
+        create: {
+          id: linkedArtistId,
+          name: artist,
+          normalizedName: normalizedArtist,
+          slug: createArtistSlug(artist, linkedArtistId),
+        },
+        update: {},
+      });
+
+      await prisma.trackArtist.upsert({
+        where: {
+          trackId_artistId: {
+            trackId: linkedTrackId,
+            artistId: linkedArtist.id,
+          },
+        },
+        create: {
+          trackId: linkedTrackId,
+          artistId: linkedArtist.id,
+        },
+        update: {},
+      });
+
+      const userTrack = await prisma.userTrack.upsert({
+        where: {
+          userId_trackId: {
+            userId,
+            trackId: linkedTrackId,
+          },
+        },
+        create: {
+          userId,
+          trackId: linkedTrackId,
+        },
+        update: {},
+      });
+
+      importPersisted = true;
+
+      const linkedTrack = await prisma.track.findUnique({
+        where: { id: linkedTrackId },
+        include: {
+          musicFiles: true,
+          sources: true,
+          artists: {
+            include: {
+              artist: true,
+            },
+          },
+        },
+      });
+
+      await invalidateUserRecommendationsCache(userId);
+      return res.status(201).json({
+        message: 'Track saved to your library (streams via YouTube)',
+        saved: true,
+        existing: false,
+        deduplicated: false,
+        linkedOnly: true,
+        youtubeId,
+        userTrack,
+        track: linkedTrack,
+      });
+    }
     const fileStats = fs.statSync(tempAudioPath);
     console.log(`[YouTube Import] Downloaded ${fileStats.size} bytes`);
     /* ======================================================
@@ -4817,26 +5444,19 @@ export async function saveYouTubeTrack(req: Request, res: Response) {
     createdTrack =
       !existingTrack;
     if (!existingTrack) {
-      await prisma.$transaction(async (tx) => {
-        const albumId = await upsertAlbumForTrack(tx, {
-          name: 'YouTube',
-          trackArtist: artist,
-          thumbnailUrl: metadata.thumbnailUrl || null,
-        });
-        await tx.track.create({
-          data: {
-            id: trackId,
-            ownerId: userId,
-            title,
-            normalizedTitle,
-            artist,
-            normalizedArtist,
-            album: 'YouTube',
-            albumId,
-            duration,
-            thumbnailUrl: metadata.thumbnailUrl || null,
-          },
-        });
+      await prisma.track.create({
+        data: {
+          id: trackId,
+          ownerId: userId,
+          title,
+          normalizedTitle,
+          artist,
+          normalizedArtist,
+          album: 'Single',
+          albumId: null,
+          duration,
+          thumbnailUrl: resolvedThumbnailUrl,
+        },
       });
     }
     /* ======================================================
@@ -4983,7 +5603,15 @@ export async function saveYouTubeTrack(req: Request, res: Response) {
       });
   }
   catch (error) {
-    console.error('YouTube save/import error:', error);
+    const isExpectedYouTubeError =
+      error instanceof YouTubeStreamError ||
+      error instanceof YoutubeAvailabilityError ||
+      error instanceof YouTubeImportError;
+    if (isExpectedYouTubeError) {
+      console.warn('YouTube save/import skipped:', error.message);
+    } else {
+      console.error('YouTube save/import error:', error);
+    }
     /* ======================================================
     * Cleanup MEGA upload
     * ====================================================== */
@@ -5011,6 +5639,28 @@ export async function saveYouTubeTrack(req: Request, res: Response) {
       catch (cleanupError) {
         console.error('Failed to clean up partially created Track:', cleanupError);
       }
+    }
+    if (error instanceof YouTubeStreamError && error.code === 'YOUTUBE_BOT_CHECK') {
+      return res.status(422).json({
+        error:
+          "This YouTube track can't be saved to your library right now because YouTube blocked the audio download. You can still play it directly.",
+        code: error.code,
+      });
+    }
+    if (error instanceof YoutubeAvailabilityError || error instanceof YouTubeStreamError) {
+      return res.status(error.statusCode).json({
+        error: error.message,
+      });
+    }
+    if (error instanceof YouTubeImportError) {
+      return res.status(error.statusCode).json({
+        error: error.message,
+      });
+    }
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return res.status(503).json({
+        error: 'Saving YouTube tracks is currently unavailable on this server.',
+      });
     }
     const message = error instanceof Error
       ? error.message
@@ -5183,6 +5833,77 @@ export async function getTrackById(req: Request, res: Response) {
   }
 }
 
+interface CachedTrackFile {
+  megaNodeId: string;
+  fileSize: number;
+  mimeType: string;
+  expiresAt: number;
+}
+
+const TRACK_FILE_CACHE_TTL_MS = 2 * 60 * 1000;
+const TRACK_FILE_CACHE_MAX = 500;
+const STREAM_AUTH_CACHE_TTL_MS = 30 * 1000;
+const STREAM_AUTH_CACHE_MAX = 1000;
+const trackFileCache = new Map<string, CachedTrackFile>();
+const streamAuthCache = new Map<string, number>();
+
+function setBoundedMapEntry<T>(map: Map<string, T>, key: string, value: T, maxSize: number) {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) {
+      map.delete(oldestKey);
+    }
+  }
+  map.set(key, value);
+}
+
+function getCachedTrackFile(trackId: string): CachedTrackFile | null {
+  const cached = trackFileCache.get(trackId);
+  if (!cached) return null;
+  if (cached.expiresAt <= Date.now()) {
+    trackFileCache.delete(trackId);
+    return null;
+  }
+  return cached;
+}
+
+function setCachedTrackFile(trackId: string, musicFile: { megaNodeId: string; fileSize: bigint | number; mimeType: string | null }): CachedTrackFile | null {
+  const fileSize = Number(musicFile.fileSize);
+  if (!musicFile.megaNodeId || !Number.isSafeInteger(fileSize) || fileSize <= 0) {
+    return null;
+  }
+  const entry: CachedTrackFile = {
+    megaNodeId: musicFile.megaNodeId,
+    fileSize,
+    mimeType: musicFile.mimeType || 'audio/mpeg',
+    expiresAt: Date.now() + TRACK_FILE_CACHE_TTL_MS,
+  };
+  setBoundedMapEntry(trackFileCache, trackId, entry, TRACK_FILE_CACHE_MAX);
+  return entry;
+}
+
+function isStreamAuthCached(userId: string, trackId: string): boolean {
+  const key = `${userId}:${trackId}`;
+  const expiresAt = streamAuthCache.get(key);
+  if (!expiresAt) return false;
+  if (expiresAt <= Date.now()) {
+    streamAuthCache.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function setStreamAuthCached(userId: string, trackId: string) {
+  setBoundedMapEntry(
+    streamAuthCache,
+    `${userId}:${trackId}`,
+    Date.now() + STREAM_AUTH_CACHE_TTL_MS,
+    STREAM_AUTH_CACHE_MAX,
+  );
+}
+
 export async function createPlaybackTicket(req: Request, res: Response) {
   try {
     const { id: trackId } = req.params;
@@ -5195,13 +5916,21 @@ export async function createPlaybackTicket(req: Request, res: Response) {
 
     const musicFile = await prisma.musicFile.findFirst({
       where: { trackId },
-      select: { id: true },
+      select: {
+        id: true,
+        megaNodeId: true,
+        fileSize: true,
+        mimeType: true,
+      },
     });
     if (!musicFile) {
       return res.status(404).json({
         error: 'Playable track not found',
       });
     }
+    setStreamAuthCached(userId, trackId);
+    setCachedTrackFile(trackId, musicFile);
+
     const hlsProfiles = process.env.HLS_ENABLED === 'true'
       ? await prisma.audioRendition.findMany({
         where: {
@@ -5245,7 +5974,7 @@ export async function streamTrack(req: Request, res: Response) {
       error: 'Playback ticket is invalid or expired',
     });
   }
-  const MAX_CHUNK_SIZE = 1024 * 1024; // 1 MiB per response
+  const MAX_CHUNK_SIZE = 16 * 1024 * 1024; // 16 MiB per response to avoid repeated MEGA handshakes
   const requestId = String(res.getHeader('X-Request-ID') || '-');
   const storageAdapter = getStorageAdapter('MEGA');
   let stream: any = null;
@@ -5324,43 +6053,56 @@ export async function streamTrack(req: Request, res: Response) {
     });
   };
   try {
-    if (!(await canUserPlayTrack(playback.userId, trackId))) {
-      return sendError(404, 'Playable track not found');
+    if (!isStreamAuthCached(playback.userId, trackId)) {
+      if (!(await canUserPlayTrack(playback.userId, trackId))) {
+        return sendError(404, 'Playable track not found');
+      }
+      setStreamAuthCached(playback.userId, trackId);
     }
 
-    // Query the audio metadata.
-    const musicFile = await prisma.musicFile.findFirst({
-      where: { trackId },
-    });
+    // Reuse cached track metadata across Range chunks to skip redundant DB queries.
+    let cachedFile = getCachedTrackFile(trackId);
+    if (!cachedFile) {
+      const musicFile = await prisma.musicFile.findFirst({
+        where: { trackId },
+        select: {
+          megaNodeId: true,
+          fileSize: true,
+          mimeType: true,
+        },
+      });
+      if (clientIsGone())
+        return;
+      if (!musicFile) {
+        return sendError(404, 'Audio file not found in library metadata');
+      }
+      cachedFile = setCachedTrackFile(trackId, musicFile);
+      if (!cachedFile) {
+        return sendError(500, 'Invalid audio file size');
+      }
+    }
     if (clientIsGone())
       return;
-    if (!musicFile) {
-      return sendError(404, 'Audio file not found in library metadata');
-    }
-    const fileSize = Number(musicFile.fileSize);
-    if (!Number.isSafeInteger(fileSize) || fileSize <= 0) {
-      return sendError(500, 'Invalid audio file size');
-    }
-    const contentType = musicFile.mimeType || 'audio/mpeg';
+    const { megaNodeId, fileSize, mimeType: contentType } = cachedFile;
     res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
+    res.setHeader('Cache-Control', 'private, max-age=300');
     const rangeHeader = req.headers.range;
     // Full response when the client did not request a byte range.
     if (!rangeHeader) {
       if (req.method === 'HEAD') {
-        await storageAdapter.headObject(musicFile.megaNodeId);
+        await storageAdapter.headObject(megaNodeId);
         if (clientIsGone())
           return;
         res.writeHead(200, {
           'Content-Length': fileSize,
           'Content-Type': contentType,
           'Accept-Ranges': 'bytes',
-          'Cache-Control': 'private, max-age=0, must-revalidate',
+          'Cache-Control': 'private, max-age=300',
         });
         return res.end();
       }
 
-      stream = await storageAdapter.getObjectStream(musicFile.megaNodeId);
+      stream = await storageAdapter.getObjectStream(megaNodeId);
       if (clientIsGone()) {
         cleanupStream();
         return;
@@ -5374,7 +6116,7 @@ export async function streamTrack(req: Request, res: Response) {
         'Content-Length': fileSize,
         'Content-Type': contentType,
         'Accept-Ranges': 'bytes',
-        'Cache-Control': 'private, max-age=0, must-revalidate',
+        'Cache-Control': 'private, max-age=300',
       });
       stream.pipe(res);
       return;
@@ -5396,7 +6138,7 @@ export async function streamTrack(req: Request, res: Response) {
     });
 
     if (req.method === 'HEAD') {
-      await storageAdapter.headObject(musicFile.megaNodeId);
+      await storageAdapter.headObject(megaNodeId);
       if (clientIsGone())
         return;
       res.writeHead(206, {
@@ -5404,14 +6146,14 @@ export async function streamTrack(req: Request, res: Response) {
         'Accept-Ranges': 'bytes',
         'Content-Length': contentLength,
         'Content-Type': contentType,
-        'Cache-Control': 'private, max-age=0, must-revalidate',
+        'Cache-Control': 'private, max-age=300',
       });
       return res.end();
     }
 
     // Create stream and attach error handlers before writing headers.
     stream = await storageAdapter.getObjectStream(
-      musicFile.megaNodeId,
+      megaNodeId,
       { start, end },
     );
     if (clientIsGone()) {
@@ -5428,7 +6170,7 @@ export async function streamTrack(req: Request, res: Response) {
       'Accept-Ranges': 'bytes',
       'Content-Length': contentLength,
       'Content-Type': contentType,
-      'Cache-Control': 'private, max-age=0, must-revalidate',
+      'Cache-Control': 'private, max-age=300',
     });
     stream.pipe(res);
     return;

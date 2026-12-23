@@ -16,9 +16,17 @@ import { API_BASE_URL } from '../api';
 
 import { normalizeTrack } from '../utils/track';
 import { attachHlsSource, supportsHls } from '../utils/hlsPlayback';
+import {
+  clampResumePosition,
+  resolveRestoredPlaybackState,
+  shouldIgnoreYouTubeTimeUpdate,
+} from '../utils/playbackResume';
 import { useAppStore } from '../store/appStore';
 
 import PlayerContext from './playerContext';
+import YouTubeFallbackPlayer, {
+  preloadYouTubeIframeApi,
+} from '../components/YouTubeFallbackPlayer';
 
 
 
@@ -36,6 +44,7 @@ const PLAYER_PLAYBACK_STATE_STORAGE_KEY =
   'music-player-playback-state';
 
 const PLAYER_QUALITY_STORAGE_KEY = 'music-player-quality';
+const PLAYER_AUTO_RESUME_STORAGE_KEY = 'aura-auto-resume';
 const PLAYBACK_QUALITIES = new Set([
   'auto',
   'low',
@@ -43,6 +52,14 @@ const PLAYBACK_QUALITIES = new Set([
   'high',
   'very_high',
 ]);
+
+function readAutoResumePreference() {
+  try {
+    return window.localStorage.getItem(PLAYER_AUTO_RESUME_STORAGE_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
 
 function readPlaybackQuality() {
   try {
@@ -146,7 +163,7 @@ function canResolvePlayback(track) {
 
 
 
-  // Normal VYBE/library tracks keep their existing
+  // Normal Aura/library tracks keep their existing
 
   // playable flag behaviour.
 
@@ -347,7 +364,27 @@ export function PlayerProvider({
   const restoredPositionTrackRef = useRef(null);
   const lastServerPersistedAtRef = useRef(0);
   const serverRestoreRequestRef = useRef(0);
+  const skipNextServerSaveRef = useRef(false);
+  const youtubeAutoPlayRef = useRef(false);
+  const youtubePendingSeekRef = useRef(null);
+  const activeTrackRef = useRef(null);
+  const currentQueueRef = useRef([]);
+  const repeatRef = useRef('off');
+  const shuffleRef = useRef(false);
+  const isLiveStreamRef = useRef(false);
+  const [autoResume, setAutoResumeState] = useState(readAutoResumePreference);
+  const [youtubeStartSeconds, setYoutubeStartSeconds] = useState(0);
   const [serverRestoreComplete, setServerRestoreComplete] = useState(!token);
+
+  const setAutoResume = useCallback((nextValue) => {
+    const enabled = Boolean(nextValue);
+    setAutoResumeState(enabled);
+    try {
+      window.localStorage.setItem(PLAYER_AUTO_RESUME_STORAGE_KEY, String(enabled));
+    } catch {
+      // Ignore storage errors.
+    }
+  }, []);
 
 
 
@@ -360,6 +397,42 @@ export function PlayerProvider({
   const [duration, setDuration] = useState(0);
 
   const [playbackError, setPlaybackError] = useState('');
+  const [youtubeFallbackId, setYoutubeFallbackId] = useState('');
+  const [youtubeEmbedExpanded, setYoutubeEmbedExpanded] = useState(false);
+  const [isLiveStream, setIsLiveStream] = useState(false);
+  const youtubePlayerRef = useRef(null);
+  const youtubeEmbedFallbackIdsRef = useRef((() => {
+    try {
+      window.sessionStorage.removeItem('aura_yt_embed');
+      const raw = window.sessionStorage.getItem('aura_yt_embed_ids');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return new Set(Array.isArray(parsed) ? parsed.map(String).slice(-100) : []);
+    } catch {
+      return new Set();
+    }
+  })());
+  const useMinimizedYoutubeIframe = import.meta.env.VITE_YOUTUBE_PROXY_STREAM !== 'true';
+  const shouldPreferYoutubeEmbed = useCallback((videoId) => (
+    Boolean(
+      videoId &&
+      (useMinimizedYoutubeIframe || youtubeEmbedFallbackIdsRef.current.has(String(videoId))),
+    )
+  ), [useMinimizedYoutubeIframe]);
+  const markYoutubeEmbedPreferred = useCallback((videoId) => {
+    const cleanId = videoId ? String(videoId) : '';
+    if (!cleanId) return;
+    const set = youtubeEmbedFallbackIdsRef.current;
+    if (set.size >= 100 && !set.has(cleanId)) {
+      const oldest = set.values().next().value;
+      if (oldest !== undefined) set.delete(oldest);
+    }
+    set.add(cleanId);
+    try {
+      window.sessionStorage.setItem('aura_yt_embed_ids', JSON.stringify(Array.from(set)));
+    } catch {
+      // Ignore storage errors in restricted browsing contexts.
+    }
+  }, []);
 
   const playbackRequestIdRef = useRef(0);
   const playbackIntentRef = useRef(false);
@@ -789,6 +862,12 @@ export function PlayerProvider({
 
     normalizedTracks[activeIndex] || null;
 
+  activeTrackRef.current = activeTrack;
+  currentQueueRef.current = currentQueue;
+  repeatRef.current = repeat;
+  shuffleRef.current = shuffle;
+  isLiveStreamRef.current = isLiveStream;
+
   useEffect(() => {
     startupAttemptRef.current = null;
     firstAudioRecordedRef.current = false;
@@ -1039,12 +1118,23 @@ export function PlayerProvider({
     const track = activeTrack;
     const trackId = track?.id ? String(track.id) : '';
 
+    const isYoutubeTrack = Boolean(track?.source === 'youtube' && track?.youtubeId);
+    if (isYoutubeTrack) {
+      preloadYouTubeIframeApi();
+      if (shouldPreferYoutubeEmbed(track.youtubeId)) {
+        setPlaybackError('');
+        setIsLoadingAudio(true);
+        setIsLiveStream(false);
+        setYoutubeFallbackId(String(track.youtubeId));
+        return undefined;
+      }
+    }
+
     const needsTicket = Boolean(
       trackId &&
       token &&
       track?.playable !== false &&
-      !track?.audioUrl &&
-      !(track?.source === 'youtube' && track?.youtubeId),
+      !track?.audioUrl,
     );
 
     // Do not clear an existing grant on every effect run. During a ticket
@@ -1061,14 +1151,24 @@ export function PlayerProvider({
       const requestId = playbackSessionId();
       try {
         setIsLoadingAudio(true);
+        const endpoint = isYoutubeTrack
+          ? `${API_BASE_URL}/api/share/youtube/playback-ticket`
+          : `${API_BASE_URL}/api/tracks/${encodeURIComponent(trackId)}/playback-ticket`;
+        const headers = {
+          Authorization: `Bearer ${token}`,
+          'X-Request-ID': requestId,
+        };
+        if (isYoutubeTrack) {
+          headers['Content-Type'] = 'application/json';
+        }
         const response = await fetch(
-          `${API_BASE_URL}/api/tracks/${encodeURIComponent(trackId)}/playback-ticket`,
+          endpoint,
           {
             method: 'POST',
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'X-Request-ID': requestId,
-            },
+            headers,
+            body: isYoutubeTrack
+              ? JSON.stringify({ id: String(track.youtubeId) })
+              : undefined,
             signal: controller.signal,
           },
         );
@@ -1083,6 +1183,14 @@ export function PlayerProvider({
         }
 
         if (!controller.signal.aborted) {
+          if (isYoutubeTrack && data.preferEmbed === true) {
+            markYoutubeEmbedPreferred(track.youtubeId);
+            setPlaybackError('');
+            setIsLoadingAudio(true);
+            setIsLiveStream(false);
+            setYoutubeFallbackId(String(track.youtubeId));
+            return;
+          }
           setPlaybackGrant({
             trackId,
             ticket: data.ticket,
@@ -1144,10 +1252,22 @@ export function PlayerProvider({
   const streamUrl = useMemo(() => {
     if (!activeTrack) return '';
 
-    // YouTube uses its own endpoint and does not use a MEGA playback ticket.
+    // YouTube uses a signed playback ticket scoped to the video ID, unless
+    // browser embed fallback is active for this session/track.
     if (activeTrack.source === 'youtube' && activeTrack.youtubeId) {
+      if (
+        shouldPreferYoutubeEmbed(activeTrack.youtubeId) ||
+        youtubeFallbackId === String(activeTrack.youtubeId)
+      ) {
+        return '';
+      }
+      const trackId = String(activeTrack.id || '');
+      if (!trackId || playbackGrant?.trackId !== trackId || !playbackGrant.ticket) {
+        return '';
+      }
       const url = new URL(`${API_BASE_URL}/api/share/youtube/audio`);
       url.searchParams.set('id', activeTrack.youtubeId);
+      url.searchParams.set('ticket', playbackGrant.ticket);
       return url.toString();
     }
 
@@ -1172,6 +1292,7 @@ export function PlayerProvider({
     activeTrack?.source,
     activeTrack?.youtubeId,
     playbackGrant,
+    youtubeFallbackId,
   ]);
 
   const hlsStreamUrl = useMemo(() => {
@@ -1227,15 +1348,27 @@ export function PlayerProvider({
     availableAudioQualities.includes(playbackQuality)
       ? playbackQuality
       : 'auto';
+  const isUsingActiveYoutubeFallback = Boolean(
+    youtubeFallbackId &&
+    activeTrack?.source === 'youtube' &&
+    String(activeTrack.youtubeId || '') === youtubeFallbackId,
+  );
+  useEffect(() => {
+    if (!isUsingActiveYoutubeFallback && youtubeEmbedExpanded) {
+      setYoutubeEmbedExpanded(false);
+    }
+  }, [isUsingActiveYoutubeFallback, youtubeEmbedExpanded]);
   const qualityFallbackMessage =
-    playbackGrant?.hlsAvailable &&
-    hlsFallbackTrackId === String(activeTrack?.id || '')
-      ? 'Adaptive playback unavailable; using standard stream'
-      : isHlsAvailable && playbackQuality !== 'auto' && effectivePlaybackQuality === 'auto'
-      ? `${playbackQuality.replace('_', ' ')} unavailable; using Auto`
-      : isHlsAvailable
-        ? (effectivePlaybackQuality === 'auto' ? 'Auto quality' : `${effectivePlaybackQuality.replace('_', ' ')} quality`)
-        : 'Standard stream';
+    isUsingActiveYoutubeFallback
+      ? (isLiveStream ? 'YouTube live embed' : 'YouTube embed')
+      : playbackGrant?.hlsAvailable &&
+        hlsFallbackTrackId === String(activeTrack?.id || '')
+        ? 'Adaptive playback unavailable; using standard stream'
+        : isHlsAvailable && playbackQuality !== 'auto' && effectivePlaybackQuality === 'auto'
+          ? `${playbackQuality.replace('_', ' ')} unavailable; using Auto`
+          : isHlsAvailable
+            ? (effectivePlaybackQuality === 'auto' ? 'Auto quality' : `${effectivePlaybackQuality.replace('_', ' ')} quality`)
+            : 'Standard stream';
   const playbackUrl = hlsStreamUrl || streamUrl;
 
   /*
@@ -1257,6 +1390,42 @@ export function PlayerProvider({
     const trackId = activeTrack?.id == null
       ? null
       : String(activeTrack.id);
+
+    const activeYoutubeId =
+      activeTrack?.source === 'youtube' && activeTrack?.youtubeId
+        ? String(activeTrack.youtubeId)
+        : '';
+
+    // Keep fallback strictly scoped to the currently active YouTube track.
+    // When switching between YouTube tracks with embed preferred, swap videoId
+    // directly so the warm iframe is reused without tearing it down.
+    if (youtubeFallbackId && activeYoutubeId !== youtubeFallbackId) {
+      setIsLiveStream(false);
+      if (activeYoutubeId && shouldPreferYoutubeEmbed(activeYoutubeId)) {
+        setYoutubeFallbackId(activeYoutubeId);
+      } else {
+        setYoutubeFallbackId('');
+      }
+    }
+
+    const isUsingYoutubeFallback = Boolean(
+      youtubeFallbackId && activeYoutubeId && activeYoutubeId === youtubeFallbackId,
+    );
+
+    if (isUsingYoutubeFallback) {
+      if (sourceUrlRef.current || audio.hasAttribute('src')) {
+        sourceSwitchRef.current = true;
+        cleanupHls();
+        pauseAudio(audio);
+        audio.removeAttribute('src');
+        audio.load();
+      }
+      sourceUrlRef.current = '';
+      sourceTrackIdRef.current = null;
+      pendingSourceRestoreRef.current = null;
+      sourceSwitchRef.current = false;
+      return cleanupHls;
+    }
 
     // No active track: release the source.
     if (!trackId) {
@@ -1379,6 +1548,9 @@ export function PlayerProvider({
     hlsStreamUrl,
     activeTrack?.id,
     activeTrack?.playable,
+    activeTrack?.source,
+    activeTrack?.youtubeId,
+    youtubeFallbackId,
     pauseAudio,
     sendPlaybackMetric,
   ]);
@@ -1429,7 +1601,7 @@ export function PlayerProvider({
 
     }
 
-
+    setYoutubeFallbackId('');
 
     const audio = audioRef.current;
 
@@ -1466,6 +1638,7 @@ export function PlayerProvider({
     setDuration(0);
 
     setIsLoadingAudio(false);
+    setIsLiveStream(false);
 
     setPlaybackError('');
 
@@ -1547,13 +1720,26 @@ export function PlayerProvider({
 
     initialRestoreDoneRef.current = true;
 
-    activeTrackIdRef.current = String(
+    const restoredTrack = normalizedTracks[savedIndex];
+    const restoredTrackId = String(restoredTrack.id);
+    activeTrackIdRef.current = restoredTrackId;
 
-      normalizedTracks[savedIndex].id,
-
-    );
-
-
+    if (autoResume && savedPlaybackStateRef.current?.trackId === restoredTrackId) {
+      const clampedTime = clampResumePosition({
+        position: savedPlaybackStateRef.current.currentTime,
+        duration: savedPlaybackStateRef.current.duration || restoredTrack.duration,
+      });
+      const clampedDur = Math.max(0, safeNumber(savedPlaybackStateRef.current.duration || restoredTrack.duration));
+      latestTimeRef.current = clampedTime;
+      latestDurationRef.current = clampedDur;
+      setCurrentTime(clampedTime);
+      setDuration(clampedDur);
+      youtubeAutoPlayRef.current = false;
+      youtubePendingSeekRef.current = clampedTime > 0
+        ? { trackId: restoredTrackId, time: clampedTime, confirmed: false }
+        : null;
+      setYoutubeStartSeconds(clampedTime);
+    }
 
     if (savedIndex !== activeIndexRef.current) {
 
@@ -1563,7 +1749,7 @@ export function PlayerProvider({
 
     }
 
-  }, [trackIdsKey, normalizedTracks.length, serverRestoreComplete, setActiveIndex]);
+  }, [trackIdsKey, normalizedTracks.length, serverRestoreComplete, setActiveIndex, autoResume]);
 
 
 
@@ -1811,6 +1997,64 @@ export function PlayerProvider({
 
 
 
+  const flushServerPlaybackState = useCallback(({
+    keepalive = false,
+    force = false,
+    trackOverride = null,
+    timeOverride = null,
+    durationOverride = null,
+    playingOverride = null,
+  } = {}) => {
+    const track = trackOverride || activeTrackRef.current;
+    if (!token || !track?.id) return;
+
+    const now = Date.now();
+    const effectivePlaying = playingOverride === null ? playbackIntentRef.current : Boolean(playingOverride);
+    if (!force && effectivePlaying && now - lastServerPersistedAtRef.current < 15000) return;
+    lastServerPersistedAtRef.current = now;
+
+    const isLive = isLiveStreamRef.current;
+    const rawTime = timeOverride != null ? timeOverride : latestTimeRef.current;
+    const rawPosition = isLive ? 0 : Math.floor(Math.max(0, safeNumber(rawTime)));
+    const position = Math.min(rawPosition, 86400);
+    const rawDurValue = durationOverride != null ? durationOverride : (latestDurationRef.current || track.duration || 0);
+    const rawDuration = isLive
+      ? null
+      : Math.floor(Math.max(0, safeNumber(rawDurValue)));
+    const safeStateDuration = rawDuration == null ? null : Math.min(rawDuration, 86400);
+
+    const payload = {
+      trackId: String(track.id),
+      sourceType: track.source || 'library',
+      sourceProvider: track.source === 'youtube' ? 'youtube' : 'mega',
+      youtubeVideoId: track.youtubeId || null,
+      trackSnapshot: playbackTrackSnapshot(track),
+      queue: (currentQueueRef.current || []).slice(0, 100).map(playbackTrackSnapshot),
+      position,
+      duration: safeStateDuration,
+      playbackRequested: effectivePlaying,
+      paused: !effectivePlaying,
+      repeatMode: repeatRef.current,
+      shuffle: shuffleRef.current,
+      updatedAt: now,
+    };
+
+    fetch(`${API_BASE_URL}/api/history/state`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      ...(keepalive ? { keepalive: true } : {}),
+    }).catch(() => { });
+
+    if (!keepalive && track.source !== 'youtube') {
+      fetch(`${API_BASE_URL}/api/history`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trackId: String(track.id), position }),
+      }).catch(() => { });
+    }
+  }, [token]);
+
   /* The backend is the cross-device source of truth. A restore only selects
    * and seeks: it never starts audio without a fresh user gesture. */
   useEffect(() => {
@@ -1833,20 +2077,30 @@ export function PlayerProvider({
         return response.json();
       })
       .then(({ state }) => {
-        if (controller.signal.aborted || requestId !== serverRestoreRequestRef.current || !state?.trackId) return;
+        if (controller.signal.aborted || requestId !== serverRestoreRequestRef.current) return;
 
-        const snapshot = state.trackSnapshot && typeof state.trackSnapshot === 'object'
+        const chosen = resolveRestoredPlaybackState({
+          localState: savedPlaybackStateRef.current,
+          serverState: state,
+        });
+        if (!chosen?.trackId) return;
+
+        const snapshot = state?.trackSnapshot && typeof state.trackSnapshot === 'object'
           ? normalizeTrack(state.trackSnapshot)
           : null;
-        const queueSnapshot = Array.isArray(state.queueSnapshot)
+        const queueSnapshot = Array.isArray(state?.queueSnapshot)
           ? state.queueSnapshot.map(normalizeTrack).filter((track) => track?.id)
           : [];
         const candidates = queueSnapshot.length ? queueSnapshot : normalizedTracks;
-        const savedIndex = candidates.findIndex((track) => String(track.id) === String(state.trackId));
-        const restoredTrack = savedIndex >= 0 ? candidates[savedIndex] : snapshot;
+        const savedIndex = candidates.findIndex((track) => String(track.id) === String(chosen.trackId));
+        const restoredTrack = savedIndex >= 0
+          ? candidates[savedIndex]
+          : (snapshot && String(snapshot.id) === String(chosen.trackId) ? snapshot : null);
 
         if (!restoredTrack?.id) {
-          setPlaybackError('Your previous track is no longer available.');
+          if (state?.trackId) {
+            setPlaybackError('Your previous track is no longer available.');
+          }
           return;
         }
 
@@ -1854,20 +2108,45 @@ export function PlayerProvider({
           ? candidates
           : [restoredTrack, ...candidates];
         const nextIndex = nextQueue.findIndex((track) => String(track.id) === String(restoredTrack.id));
+        const restoredId = String(restoredTrack.id);
+        const restoredDur = Math.max(0, safeNumber(chosen.duration || restoredTrack.duration));
+        const restoredPos = autoResume
+          ? clampResumePosition({ position: chosen.currentTime, duration: restoredDur })
+          : 0;
 
         savedPlaybackStateRef.current = {
-          trackId: String(restoredTrack.id),
-          currentTime: Math.max(0, safeNumber(state.position)),
-          duration: Math.max(0, safeNumber(state.duration || restoredTrack.duration)),
-          savedAt: Date.parse(state.updatedAt) || Date.now(),
+          trackId: restoredId,
+          currentTime: restoredPos,
+          duration: restoredDur,
+          savedAt: chosen.savedAt || Date.now(),
         };
-        activeTrackIdRef.current = String(restoredTrack.id);
+        persistTrackId(restoredId);
+        persistPlaybackPosition({
+          force: true,
+          trackId: restoredId,
+          time: restoredPos,
+          duration: restoredDur,
+        });
+
+        activeTrackIdRef.current = restoredId;
+        latestTimeRef.current = restoredPos;
+        latestDurationRef.current = restoredDur;
+        restoredPositionTrackRef.current = null;
+        youtubeAutoPlayRef.current = false;
+        youtubePendingSeekRef.current = restoredPos > 0
+          ? { trackId: restoredId, time: restoredPos, confirmed: false }
+          : null;
+        setYoutubeStartSeconds(restoredPos);
+        setCurrentTime(restoredPos);
+        setDuration(restoredDur);
+        skipNextServerSaveRef.current = true;
+
         setQueue(nextQueue);
         setTracks(nextQueue);
         activeIndexRef.current = nextIndex;
         setActiveIndex(nextIndex);
-        setShuffle(Boolean(state.shuffle));
-        setRepeat(['off', 'all', 'one'].includes(state.repeatMode) ? state.repeatMode : 'off');
+        setShuffle(Boolean(state?.shuffle));
+        setRepeat(['off', 'all', 'one'].includes(state?.repeatMode) ? state.repeatMode : 'off');
         setIsPlaying(false);
       })
       .catch((error) => {
@@ -1885,41 +2164,26 @@ export function PlayerProvider({
   /* Batch remote saves while playing and flush whenever playback is paused. */
   useEffect(() => {
     if (!token || !activeTrack?.id || !serverRestoreComplete) return;
-    const now = Date.now();
-    if (isPlaying && now - lastServerPersistedAtRef.current < 15000) return;
-    lastServerPersistedAtRef.current = now;
-
-    const position = Math.floor(Math.max(0, currentTime));
-    const payload = {
-      trackId: String(activeTrack.id),
-      sourceType: activeTrack.source || 'library',
-      sourceProvider: activeTrack.source === 'youtube' ? 'youtube' : 'mega',
-      youtubeVideoId: activeTrack.youtubeId || null,
-      trackSnapshot: playbackTrackSnapshot(activeTrack),
-      queue: currentQueue.slice(0, 100).map(playbackTrackSnapshot),
-      position,
-      duration: Math.floor(Math.max(0, duration || activeTrack.duration || 0)),
-      playbackRequested: Boolean(isPlaying),
-      paused: !isPlaying,
-      repeatMode: repeat,
-      shuffle,
-      updatedAt: now,
-    };
-
-    fetch(`${API_BASE_URL}/api/history/state`, {
-      method: 'PUT',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    }).catch(() => { });
-
-    if (activeTrack.source !== 'youtube') {
-      fetch(`${API_BASE_URL}/api/history`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ trackId: String(activeTrack.id), position }),
-      }).catch(() => { });
+    if (skipNextServerSaveRef.current) {
+      skipNextServerSaveRef.current = false;
+      return;
     }
-  }, [token, activeTrack, currentQueue, currentTime, duration, isPlaying, repeat, shuffle, serverRestoreComplete]);
+    if (
+      shouldIgnoreYouTubeTimeUpdate({
+        reportedTime: currentTime,
+        pendingSeek: youtubePendingSeekRef.current,
+        activeTrackId: activeTrack.id,
+      })
+    ) {
+      return;
+    }
+    flushServerPlaybackState({
+      trackOverride: activeTrack,
+      timeOverride: currentTime,
+      durationOverride: duration || activeTrack.duration || 0,
+      playingOverride: isPlaying,
+    });
+  }, [token, activeTrack, currentQueue, currentTime, duration, isLiveStream, isPlaying, repeat, shuffle, serverRestoreComplete, flushServerPlaybackState]);
 
 
 
@@ -2087,6 +2351,10 @@ export function PlayerProvider({
 
 
       // Explicit selection is always a restart, even if it is the same song.
+
+      youtubeAutoPlayRef.current = Boolean(shouldPlay);
+      youtubePendingSeekRef.current = null;
+      setYoutubeStartSeconds(0);
 
       persistTrackId(nextTrack.id);
 
@@ -2280,6 +2548,10 @@ export function PlayerProvider({
       }
 
 
+
+      youtubeAutoPlayRef.current = true;
+      youtubePendingSeekRef.current = null;
+      setYoutubeStartSeconds(0);
 
       persistTrackId(nextTrack.id);
 
@@ -2543,6 +2815,10 @@ export function PlayerProvider({
 
 
 
+    youtubeAutoPlayRef.current = true;
+    youtubePendingSeekRef.current = null;
+    setYoutubeStartSeconds(0);
+
     persistTrackId(next.id);
 
     persistPlaybackPosition({
@@ -2642,7 +2918,21 @@ export function PlayerProvider({
 
     const audio = audioRef.current;
 
+    const isUsingYoutube = Boolean(
+      youtubeFallbackId &&
+      activeTrack?.source === 'youtube' &&
+      String(activeTrack.youtubeId || '') === youtubeFallbackId,
+    );
 
+    if (isUsingYoutube && latestTimeRef.current > 3) {
+      youtubePlayerRef.current?.seekTo?.(0);
+      setCurrentTime(0);
+      latestTimeRef.current = 0;
+      youtubePendingSeekRef.current = null;
+      setYoutubeStartSeconds(0);
+      persistPlaybackPosition({ force: true, time: 0 });
+      return;
+    }
 
     if (audio && audio.currentTime > 3) {
 
@@ -2761,6 +3051,10 @@ export function PlayerProvider({
       playbackQueue[previousIndex];
 
 
+
+    youtubeAutoPlayRef.current = true;
+    youtubePendingSeekRef.current = null;
+    setYoutubeStartSeconds(0);
 
     persistTrackId(previous.id);
 
@@ -2895,9 +3189,93 @@ export function PlayerProvider({
 
     setIsLoadingAudio(false);
 
+    if (youtubeFallbackId) {
+      youtubePlayerRef.current?.pause?.();
+      setYoutubeFallbackId('');
+    }
+    setIsLiveStream(false);
+
     setPlaybackError('');
 
-  }, [clearPlaybackPosition, pauseAudio, setIsPlaying]);
+  }, [clearPlaybackPosition, pauseAudio, setIsPlaying, youtubeFallbackId]);
+
+  const addToQueue = useCallback((track) => {
+    const candidate = track && track.id ? normalizeTrack(track) : null;
+    if (!candidate) {
+      return { added: false, alreadyQueued: false };
+    }
+    const id = String(candidate.id);
+    if (normalizedTracks.some((item) => String(item.id) === id)) {
+      return { added: false, alreadyQueued: true };
+    }
+    setTracks((previous) => {
+      const list = Array.isArray(previous) ? previous : [];
+      if (list.some((item) => String(item.id) === id)) return list;
+      return [...list, candidate];
+    });
+    setQueue((previous) => {
+      const list = Array.isArray(previous) ? previous : [];
+      if (list.some((item) => String(item.id) === id)) return list;
+      return [...list, candidate];
+    });
+    return { added: true, alreadyQueued: false };
+  }, [normalizedTracks, setTracks]);
+
+  const removeFromQueue = useCallback((indexToRemove) => {
+    const idx = Number(indexToRemove);
+    if (!Number.isInteger(idx) || idx < 0) return;
+
+    const currentList = Array.isArray(queue) && queue.length > 0 ? queue : normalizedTracks;
+    if (idx >= currentList.length) return;
+
+    const targetId = String(currentList[idx]?.id || '');
+    const nextList = currentList.filter((_, i) => i !== idx);
+    const activeId = activeTrack?.id ? String(activeTrack.id) : '';
+    const removingActive = Boolean(activeId && targetId === activeId);
+
+    setQueue(nextList);
+    setTracks(nextList);
+
+    if (nextList.length === 0) {
+      pauseAudio();
+      activeIndexRef.current = -1;
+      setActiveIndex(-1);
+      setIsPlaying(false);
+      return;
+    }
+
+    if (removingActive) {
+      const nextIndex = Math.min(idx, nextList.length - 1);
+      activeIndexRef.current = nextIndex;
+      setActiveIndex(nextIndex);
+      return;
+    }
+
+    if (activeId) {
+      const newActiveIndex = nextList.findIndex((item) => String(item.id) === activeId);
+      if (newActiveIndex >= 0 && newActiveIndex !== activeIndexRef.current) {
+        activeIndexRef.current = newActiveIndex;
+        setActiveIndex(newActiveIndex);
+      }
+    }
+  }, [activeTrack?.id, normalizedTracks, pauseAudio, queue, setActiveIndex, setIsPlaying, setTracks]);
+
+  const clearQueue = useCallback(() => {
+    if (activeTrack?.id) {
+      const keep = [activeTrack];
+      setQueue(keep);
+      setTracks(keep);
+      activeIndexRef.current = 0;
+      setActiveIndex(0);
+      return;
+    }
+    setQueue([]);
+    setTracks([]);
+    activeIndexRef.current = -1;
+    setActiveIndex(-1);
+    pauseAudio();
+    setIsPlaying(false);
+  }, [activeTrack, pauseAudio, setActiveIndex, setIsPlaying, setTracks]);
 
   const setSleepTimer = useCallback((minutes) => {
     const durationMinutes = Number(minutes);
@@ -2956,7 +3334,50 @@ export function PlayerProvider({
 
     const audio = audioRef.current;
 
+    const isUsingYoutubeFallback = Boolean(
+      youtubeFallbackId &&
+      activeTrack?.source === 'youtube' &&
+      String(activeTrack.youtubeId || '') === youtubeFallbackId,
+    );
 
+    if (isUsingYoutubeFallback) {
+      if (playbackIntentRef.current) {
+        persistPlaybackPosition({ force: true });
+        flushServerPlaybackState({ force: true, playingOverride: false });
+        setIsPlaying(false);
+        youtubeAutoPlayRef.current = false;
+        youtubePlayerRef.current?.pause?.();
+      } else {
+        setPlaybackError('');
+        youtubeAutoPlayRef.current = true;
+        setIsPlaying(true);
+        const pendingSeek = youtubePendingSeekRef.current;
+        if (
+          pendingSeek &&
+          !pendingSeek.confirmed &&
+          String(pendingSeek.trackId) === String(activeTrack?.id || '') &&
+          pendingSeek.time > 0
+        ) {
+          youtubePlayerRef.current?.seekTo?.(pendingSeek.time);
+        }
+        youtubePlayerRef.current?.play?.();
+      }
+      return;
+    }
+
+    if (
+      activeTrack?.source === 'youtube' &&
+      activeTrack?.youtubeId &&
+      shouldPreferYoutubeEmbed(activeTrack.youtubeId)
+    ) {
+      setPlaybackError('');
+      setIsLoadingAudio(true);
+      setIsLiveStream(false);
+      youtubeAutoPlayRef.current = true;
+      setIsPlaying(true);
+      setYoutubeFallbackId(String(activeTrack.youtubeId));
+      return;
+    }
 
     if (!audio) {
       return;
@@ -3005,6 +3426,7 @@ export function PlayerProvider({
     streamUrl,
     activeTrack,
     token,
+    youtubeFallbackId,
     persistPlaybackPosition,
     pauseAudio,
     requestAudioPlayback,
@@ -3040,9 +3462,35 @@ export function PlayerProvider({
 
 
       setCurrentTime(nextTime);
+      latestTimeRef.current = nextTime;
       feedbackRef.current.lastPosition = Math.max(0, Math.floor(nextTime * 1000));
 
-      if (audio) {
+      const isUsingYoutubeFallback = Boolean(
+        youtubeFallbackId &&
+        activeTrack?.source === 'youtube' &&
+        String(activeTrack.youtubeId || '') === youtubeFallbackId,
+      );
+
+      if (isUsingYoutubeFallback && isLiveStream) {
+        return;
+      }
+
+      if (isUsingYoutubeFallback) {
+        youtubePendingSeekRef.current = {
+          trackId: String(activeTrack?.id || ''),
+          time: nextTime,
+          confirmed: true,
+        };
+        setYoutubeStartSeconds(nextTime);
+        youtubePlayerRef.current?.seekTo?.(nextTime);
+      } else if (activeTrack?.source === 'youtube' && activeTrack?.youtubeId) {
+        youtubePendingSeekRef.current = {
+          trackId: String(activeTrack.id),
+          time: nextTime,
+          confirmed: false,
+        };
+        setYoutubeStartSeconds(nextTime);
+      } else if (audio) {
         if (
           !audio.paused &&
           seekStartedAtRef.current === null
@@ -3066,10 +3514,11 @@ export function PlayerProvider({
         time: nextTime,
 
       });
+      flushServerPlaybackState({ force: true, timeOverride: nextTime });
 
     },
 
-    [persistPlaybackPosition],
+    [persistPlaybackPosition, youtubeFallbackId, isLiveStream, activeTrack?.source, activeTrack?.youtubeId],
 
   );
 
@@ -3470,6 +3919,7 @@ export function PlayerProvider({
     const persistBeforeExit = () => {
 
       persistPlaybackPosition({ force: true });
+      flushServerPlaybackState({ keepalive: true, force: true });
 
     };
 
@@ -3480,6 +3930,7 @@ export function PlayerProvider({
       if (document.visibilityState === 'hidden') {
 
         persistPlaybackPosition({ force: true });
+        flushServerPlaybackState({ keepalive: true, force: true });
 
       }
 
@@ -3521,7 +3972,7 @@ export function PlayerProvider({
 
     };
 
-  }, [persistPlaybackPosition]);
+  }, [persistPlaybackPosition, flushServerPlaybackState]);
 
 
 
@@ -3832,6 +4283,23 @@ export function PlayerProvider({
         sourceSwitchRef.current = false;
         pendingSourceRestoreRef.current = null;
 
+        // If a YouTube track fails to stream through the backend (e.g. bot check
+        // on a cloud server IP), fall back seamlessly to the official YouTube
+        // IFrame Player in the listener's own browser.
+        const failedYoutubeId =
+          activeTrack?.source === 'youtube' && activeTrack?.youtubeId
+            ? String(activeTrack.youtubeId)
+            : '';
+
+        if (failedYoutubeId && youtubeFallbackId !== failedYoutubeId) {
+          markYoutubeEmbedPreferred(failedYoutubeId);
+          setPlaybackError('');
+          setIsLoadingAudio(true);
+          setIsLiveStream(false);
+          setYoutubeFallbackId(failedYoutubeId);
+          return;
+        }
+
         console.warn('[PLAYBACK] Stream request failed.', {
           requestId: playbackGrant?.requestId || '-',
         });
@@ -3868,6 +4336,9 @@ export function PlayerProvider({
       activeTrack?.id,
 
       activeTrack?.duration,
+      activeTrack?.source,
+      activeTrack?.youtubeId,
+      youtubeFallbackId,
       playbackGrant?.requestId,
       hlsStreamUrl,
       handleEnded,
@@ -4018,6 +4489,9 @@ export function PlayerProvider({
       togglePlayback,
       seekTo,
       stopPlayback,
+      addToQueue,
+      removeFromQueue,
+      clearQueue,
       sleepTimerMinutes,
       sleepTimerRemainingMs,
       setSleepTimer,
@@ -4041,8 +4515,14 @@ export function PlayerProvider({
 
       playbackQuality,
       setPlaybackQuality,
+      autoResume,
+      setAutoResume,
       availableAudioQualities,
       isHlsAvailable,
+      isLiveStream,
+      isUsingActiveYoutubeFallback,
+      youtubeEmbedExpanded,
+      setYoutubeEmbedExpanded,
       qualityFallbackMessage,
 
       setIsPlaying,
@@ -4096,6 +4576,9 @@ export function PlayerProvider({
       togglePlayback,
       seekTo,
       stopPlayback,
+      addToQueue,
+      removeFromQueue,
+      clearQueue,
       sleepTimerMinutes,
       sleepTimerRemainingMs,
       setSleepTimer,
@@ -4108,8 +4591,13 @@ export function PlayerProvider({
       playbackError,
       playbackQuality,
       setPlaybackQuality,
+      autoResume,
+      setAutoResume,
       availableAudioQualities,
       isHlsAvailable,
+      isLiveStream,
+      isUsingActiveYoutubeFallback,
+      youtubeEmbedExpanded,
       qualityFallbackMessage,
 
     ],
@@ -4138,7 +4626,241 @@ export function PlayerProvider({
 
       <audio {...audioProps} />
 
-
+      <YouTubeFallbackPlayer
+        ref={youtubePlayerRef}
+        active={isUsingActiveYoutubeFallback}
+        videoId={isUsingActiveYoutubeFallback ? youtubeFallbackId : ''}
+        startSeconds={
+          isUsingActiveYoutubeFallback &&
+          youtubePendingSeekRef.current &&
+          String(youtubePendingSeekRef.current.trackId) === String(activeTrack?.id || '')
+            ? youtubePendingSeekRef.current.time
+            : youtubeStartSeconds
+        }
+        autoPlay={youtubeAutoPlayRef.current}
+        title={activeTrack?.title || 'YouTube'}
+        volume={volume}
+        expanded={youtubeEmbedExpanded}
+        onExpandedChange={setYoutubeEmbedExpanded}
+        onReady={(dur, meta) => {
+          if (!isUsingActiveYoutubeFallback || !activeTrack) return;
+          setPlaybackError('');
+          setIsLoadingAudio(false);
+          const live = Boolean(
+            meta?.isLive ||
+            (Number(activeTrack.duration || 0) === 0 && dur > 86400),
+          );
+          setIsLiveStream(live);
+          if (live) {
+            latestTimeRef.current = 0;
+            latestDurationRef.current = 0;
+            setCurrentTime(0);
+            setDuration(0);
+            return;
+          }
+          if (dur > 0) {
+            latestDurationRef.current = dur;
+            setDuration(dur);
+          }
+          const pendingSeek = youtubePendingSeekRef.current;
+          if (
+            pendingSeek &&
+            String(pendingSeek.trackId) === String(activeTrack.id) &&
+            pendingSeek.time > 0
+          ) {
+            const clamped = clampResumePosition({ position: pendingSeek.time, duration: dur || activeTrack.duration });
+            latestTimeRef.current = clamped;
+            setCurrentTime(clamped);
+            youtubePlayerRef.current?.seekTo?.(clamped);
+            return;
+          }
+        }}
+        onPlay={(time, dur, meta) => {
+          if (!isUsingActiveYoutubeFallback || !activeTrack) return;
+          latestPlayingRef.current = true;
+          youtubeAutoPlayRef.current = true;
+          setPlaybackError('');
+          setIsLoadingAudio(false);
+          setIsPlaying(true);
+          const live = Boolean(
+            meta?.isLive ||
+            (Number(activeTrack.duration || 0) === 0 && dur > 86400),
+          );
+          setIsLiveStream(live);
+          if (live) {
+            latestTimeRef.current = 0;
+            latestDurationRef.current = 0;
+            setCurrentTime(0);
+            setDuration(0);
+            return;
+          }
+          if (dur > 0) {
+            latestDurationRef.current = dur;
+            setDuration(dur);
+          }
+          const pendingSeek = youtubePendingSeekRef.current;
+          if (
+            shouldIgnoreYouTubeTimeUpdate({
+              reportedTime: time,
+              pendingSeek,
+              activeTrackId: activeTrack.id,
+            })
+          ) {
+            youtubePlayerRef.current?.seekTo?.(pendingSeek.time);
+            return;
+          }
+          if (pendingSeek && String(pendingSeek.trackId) === String(activeTrack.id)) {
+            youtubePendingSeekRef.current = { ...pendingSeek, confirmed: true };
+          }
+          if (Number.isFinite(time)) {
+            latestTimeRef.current = time;
+            setCurrentTime(time);
+            persistPlaybackPosition({
+              force: true,
+              trackId: activeTrack.id,
+              time,
+              duration: dur || latestDurationRef.current,
+            });
+          }
+        }}
+        onPause={(time, dur, meta) => {
+          if (!isUsingActiveYoutubeFallback || !activeTrack) return;
+          latestPlayingRef.current = false;
+          setIsPlaying(false);
+          const live = Boolean(
+            meta?.isLive ||
+            (Number(activeTrack.duration || 0) === 0 && dur > 86400),
+          );
+          setIsLiveStream(live);
+          if (live) {
+            latestTimeRef.current = 0;
+            latestDurationRef.current = 0;
+            setCurrentTime(0);
+            setDuration(0);
+            return;
+          }
+          if (dur > 0) {
+            latestDurationRef.current = dur;
+            setDuration(dur);
+          }
+          if (
+            shouldIgnoreYouTubeTimeUpdate({
+              reportedTime: time,
+              pendingSeek: youtubePendingSeekRef.current,
+              activeTrackId: activeTrack.id,
+            })
+          ) {
+            return;
+          }
+          if (Number.isFinite(time)) {
+            latestTimeRef.current = time;
+            setCurrentTime(time);
+            persistPlaybackPosition({
+              force: true,
+              trackId: activeTrack.id,
+              time,
+              duration: dur || latestDurationRef.current,
+            });
+            flushServerPlaybackState({
+              force: true,
+              trackOverride: activeTrack,
+              timeOverride: time,
+              durationOverride: dur || latestDurationRef.current,
+              playingOverride: false,
+            });
+          }
+        }}
+        onBuffering={() => {
+          if (!isUsingActiveYoutubeFallback || !activeTrack) return;
+          setIsLoadingAudio(true);
+        }}
+        onTimeUpdate={(time, dur, meta) => {
+          if (!isUsingActiveYoutubeFallback || !activeTrack) return;
+          const live = Boolean(
+            meta?.isLive ||
+            (Number(activeTrack.duration || 0) === 0 && dur > 86400),
+          );
+          if (live) {
+            if (!isLiveStream) {
+              setIsLiveStream(true);
+            }
+            if (latestTimeRef.current !== 0 || latestDurationRef.current !== 0) {
+              latestTimeRef.current = 0;
+              latestDurationRef.current = 0;
+              setCurrentTime(0);
+              setDuration(0);
+            }
+            return;
+          }
+          if (isLiveStream) {
+            setIsLiveStream(false);
+          }
+          if (dur > 0 && Math.abs(dur - latestDurationRef.current) > 0.5) {
+            latestDurationRef.current = dur;
+            setDuration(dur);
+          }
+          if (
+            shouldIgnoreYouTubeTimeUpdate({
+              reportedTime: time,
+              pendingSeek: youtubePendingSeekRef.current,
+              activeTrackId: activeTrack.id,
+            })
+          ) {
+            return;
+          }
+          const pendingSeek = youtubePendingSeekRef.current;
+          if (pendingSeek && String(pendingSeek.trackId) === String(activeTrack.id) && !pendingSeek.confirmed) {
+            youtubePendingSeekRef.current = { ...pendingSeek, confirmed: true };
+          }
+          if (Number.isFinite(time)) {
+            latestTimeRef.current = time;
+            setCurrentTime(time);
+            persistPlaybackPosition({
+              trackId: activeTrack.id,
+              time,
+              duration: dur || latestDurationRef.current,
+            });
+          }
+        }}
+        onEnded={() => {
+          if (!isUsingActiveYoutubeFallback || !activeTrack) return;
+          youtubePendingSeekRef.current = null;
+          setYoutubeStartSeconds(0);
+          if (repeat === 'one') {
+            persistPlaybackPosition({ force: true, trackId: activeTrack.id, time: 0 });
+            youtubePlayerRef.current?.seekTo?.(0);
+            youtubePlayerRef.current?.play?.();
+            return;
+          }
+          handleEnded();
+        }}
+        onError={(code) => {
+          if (!isUsingActiveYoutubeFallback || !activeTrack) return;
+          setIsLoadingAudio(false);
+          setIsPlaying(false);
+          setIsLiveStream(false);
+          const messageByCode = {
+            2: 'Invalid YouTube video ID.',
+            5: 'YouTube HTML5 playback failed in this browser.',
+            100: 'This YouTube video was removed or is private.',
+            101: 'This video owner disabled embedded playback.',
+            150: 'YouTube blocked embedded playback for this video or requires sign-in.',
+            153: 'YouTube embed referrer check failed (Error 153). Reload the page and retry.',
+          };
+          setPlaybackError(
+            messageByCode[Number(code)] ||
+              `YouTube embed playback failed${code ? ` (error ${code})` : ''}.`,
+          );
+        }}
+        onClose={() => {
+          youtubePlayerRef.current?.pause?.();
+          setYoutubeEmbedExpanded(false);
+          setYoutubeFallbackId('');
+          setIsLiveStream(false);
+          setIsPlaying(false);
+          setIsLoadingAudio(false);
+        }}
+      />
 
       {children}
 

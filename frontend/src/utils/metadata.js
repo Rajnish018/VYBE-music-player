@@ -31,12 +31,6 @@ function decodeHtmlEntities(value = '') {
 
   const input = String(value);
 
-  if (typeof document !== 'undefined') {
-    const textarea = document.createElement('textarea');
-    textarea.innerHTML = input;
-    return textarea.value;
-  }
-
   return input
     .replace(/&quot;/gi, '"')
     .replace(/&apos;/gi, "'")
@@ -165,7 +159,7 @@ export function cleanTrackTitle(value = '') {
   // (From Ramayana)
   // [From Movie Name]
   result = result.replace(
-    /\s*[\[(]\s*from\s+[^)\]]+[\])]/gi,
+    /\s*[[(]\s*from\s+[^)\]]+[\])]/gi,
     ''
   );
 
@@ -198,7 +192,7 @@ export function cleanTrackTitle(value = '') {
 
   // Remove audio quality information.
   result = result.replace(
-    /\s*[\[(]?\s*\d+(?:\.\d+)?\s*(?:kbps|kb\/s|kbs|kbit\/s|mbps|khz|hz)\s*[\])]?/gi,
+    /\s*[[(]?\s*\d+(?:\.\d+)?\s*(?:kbps|kb\/s|kbs|kbit\/s|mbps|khz|hz)\s*[\])]?/gi,
     ''
   );
 

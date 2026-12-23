@@ -1333,11 +1333,11 @@ function ManageArtists({
                 </span>
 
                 <h2 id="artist-delete-title">
-                  Delete "
+                  Delete &ldquo;
                   {
                     deleteArtistTarget.name
                   }
-                  "?
+                  &rdquo;?
                 </h2>
 
                 <p>

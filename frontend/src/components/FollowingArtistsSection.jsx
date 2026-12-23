@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import publicArtistsApi from '../api/publicArtistsApi';
 import { buildAlbumRoute } from '../utils/album';
 import CoverImage from './CoverImage';
+import ArtistAvatar from './ArtistAvatar';
 
 export default function FollowingArtistsSection({ token, onSelectTrack }) {
   const navigate = useNavigate();
@@ -90,8 +91,24 @@ export default function FollowingArtistsSection({ token, onSelectTrack }) {
     }
   }
 
+  const formatReleaseType = (release) => {
+    const raw = String(release?.type || '').toUpperCase();
+    if (release?.kind === 'track' || raw === 'SINGLE') return 'Single';
+    if (raw === 'EP') return 'EP';
+    if (raw === 'COMPILATION') return 'Compilation';
+    return 'Album';
+  };
+
   const openRelease = (release) => {
-    if (release.kind === 'album') return navigate(buildAlbumRoute(release.name, '', release.id));
+    if (release.kind === 'album') {
+      return navigate(buildAlbumRoute(release.name, '', release.id), {
+        state: {
+          albumId: release.id,
+          albumArtist: release.artist && release.artist !== 'Various Artists' ? release.artist : '',
+          releaseYear: release.releaseDate ? new Date(release.releaseDate).getUTCFullYear() : null,
+        },
+      });
+    }
     const track = { id: release.id, title: release.name, artist: release.artist, thumbnailUrl: release.coverUrl };
     return onSelectTrack?.(track.id, [track], true);
   };
@@ -99,29 +116,103 @@ export default function FollowingArtistsSection({ token, onSelectTrack }) {
   return (
     <>
       <section className="following-section" aria-labelledby="following-heading">
-        <div className="library-section-heading"><div><h2 id="following-heading">Following artists</h2><p>Artists you follow</p></div></div>
-        {artistError && <p role="alert">{artistError} <button type="button" onClick={() => loadArtists(artistCursor || '')}>Try again</button></p>}
-        {!artists.length && artistLoading ? <p role="status">Loading followed artists…</p> : null}
-        {!artists.length && !artistLoading && !artistError ? <p>Follow artists to see them here.</p> : null}
-        <div className="following-grid">
-          {artists.map((artist) => <button className="following-card" type="button" key={artist.id} onClick={() => navigate(`/artists/${encodeURIComponent(artist.normalizedName || artist.name)}`, { state: { artist } })}>
-            <CoverImage src={artist.coverUrl} token={token} className="following-cover" /><strong>{artist.name}</strong>
-          </button>)}
+        <div className="library-section-heading">
+          <div className="following-heading-copy">
+            <h2 id="following-heading">Following artists</h2>
+            <p>Artists you follow</p>
+          </div>
         </div>
-        {artistCursor && <button type="button" disabled={artistLoading} onClick={() => loadArtists(artistCursor)}>{artistLoading ? 'Loading…' : 'Load more artists'}</button>}
+        {artistError && (
+          <p className="following-status" role="alert">
+            {artistError}{' '}
+            <button type="button" className="following-action-btn" onClick={() => loadArtists(artistCursor || '')}>
+              Try again
+            </button>
+          </p>
+        )}
+        {!artists.length && artistLoading ? <p className="following-status" role="status">Loading followed artists…</p> : null}
+        {!artists.length && !artistLoading && !artistError ? <p className="following-status">Follow artists to see them here.</p> : null}
+        {artists.length > 0 && (
+          <div className="following-grid following-artists-grid">
+            {artists.map((artist) => (
+              <button
+                className="following-card following-artist-card"
+                type="button"
+                key={artist.id}
+                onClick={() => navigate(`/artists/${encodeURIComponent(artist.normalizedName || artist.name)}`, { state: { artist } })}
+              >
+                <ArtistAvatar name={artist.name} src={artist.coverUrl} token={token} className="following-cover following-artist-avatar" shape="circle" />
+                <strong title={artist.name}>{artist.name}</strong>
+                <span>Artist</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {artistCursor && (
+          <button type="button" className="following-action-btn" disabled={artistLoading} onClick={() => loadArtists(artistCursor)}>
+            {artistLoading ? 'Loading…' : 'Load more artists'}
+          </button>
+        )}
       </section>
+
       <section className="following-section" aria-labelledby="following-releases-heading">
-        <div className="library-section-heading"><div><h2 id="following-releases-heading">New from artists you follow</h2><p>Albums and singles available to you</p></div>
-          <button type="button" onClick={toggleUpdates} disabled={preferenceLoading || feedLoading} aria-pressed={enabled}>{preferenceLoading ? 'Saving…' : enabled ? 'Updates on' : 'Updates off'}</button>
+        <div className="library-section-heading">
+          <div className="following-heading-copy">
+            <h2 id="following-releases-heading">New from artists you follow</h2>
+            <p>Albums and singles available to you</p>
+          </div>
+          <button
+            type="button"
+            className={`following-toggle-btn ${enabled ? 'is-on' : ''}`}
+            onClick={toggleUpdates}
+            disabled={preferenceLoading || feedLoading}
+            aria-pressed={enabled}
+          >
+            {preferenceLoading ? 'Saving…' : enabled ? 'Updates on' : 'Updates off'}
+          </button>
         </div>
-        {feedError && <p role="alert">{feedError} <button type="button" onClick={() => loadFeed(feedCursor || '')}>Try again</button></p>}
-        {!enabled ? <p>Followed-artist updates are turned off.</p> : feedLoading && !releases.length ? <p role="status">Loading new releases…</p> : !releases.length && !feedError ? <p>No releases available yet.</p> : null}
-        <div className="following-grid">
-          {releases.map((release) => <button type="button" className="following-card" key={`${release.kind}:${release.id}`} onClick={() => openRelease(release)}>
-            <CoverImage src={release.coverUrl} token={token} className="following-cover" /><strong>{release.name}</strong><span>{release.artist} · {release.type === 'SINGLE' || release.kind === 'track' ? 'Single' : 'Album'}</span><span>{new Date(release.releaseDate).getUTCFullYear()}</span>
-          </button>)}
-        </div>
-        {enabled && feedCursor && <button type="button" disabled={feedLoading} onClick={() => loadFeed(feedCursor)}>{feedLoading ? 'Loading…' : 'Load more releases'}</button>}
+        {feedError && (
+          <p className="following-status" role="alert">
+            {feedError}{' '}
+            <button type="button" className="following-action-btn" onClick={() => loadFeed(feedCursor || '')}>
+              Try again
+            </button>
+          </p>
+        )}
+        {!enabled ? (
+          <p className="following-status">Followed-artist updates are turned off.</p>
+        ) : feedLoading && !releases.length ? (
+          <p className="following-status" role="status">Loading new releases…</p>
+        ) : !releases.length && !feedError ? (
+          <p className="following-status">No releases available yet.</p>
+        ) : null}
+        {enabled && releases.length > 0 && (
+          <div className="following-grid following-releases-grid">
+            {releases.map((release) => (
+              <button
+                type="button"
+                className="following-card"
+                key={`${release.kind}:${release.id}`}
+                onClick={() => openRelease(release)}
+              >
+                <div className="following-cover-wrap">
+                  <CoverImage src={release.coverUrl} token={token} className="following-cover" />
+                </div>
+                <strong title={release.name}>{release.name}</strong>
+                <span title={release.artist}>{release.artist}</span>
+                <span className="following-meta">
+                  {formatReleaseType(release)}
+                  {release.releaseDate ? ` · ${new Date(release.releaseDate).getUTCFullYear()}` : ''}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+        {enabled && feedCursor && (
+          <button type="button" className="following-action-btn" disabled={feedLoading} onClick={() => loadFeed(feedCursor)}>
+            {feedLoading ? 'Loading…' : 'Load more releases'}
+          </button>
+        )}
       </section>
     </>
   );

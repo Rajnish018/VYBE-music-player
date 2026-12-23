@@ -7,25 +7,28 @@ import express, {
 import cors from 'cors';
 import morgan from 'morgan';
 import dotenv from 'dotenv';
+import fs from 'fs';
 import path from 'path';
+
+/* =========================================================
+   ENVIRONMENT (load before importing config modules)
+========================================================= */
+
+dotenv.config({
+  path: path.join(__dirname, '../.env'),
+  override: true,
+});
+
+dotenv.config({
+  path: path.join(__dirname, '../../.env'),
+});
+
 import { bigIntJsonReplacer } from './utils/jsonSerialization';
 import {
   getHttpErrorCode,
   getHttpErrorStatus,
   sanitizeRequestPath,
 } from './utils/apiContract';
-
-/* =========================================================
-   ENVIRONMENT
-========================================================= */
-
-dotenv.config({
-  path: path.join(__dirname, '../.env'),
-});
-
-dotenv.config({
-  path: path.join(__dirname, '../../.env'),
-});
 
 /* =========================================================
    MIDDLEWARE
@@ -268,7 +271,12 @@ app.use(validateObjectBody);
  * ...
  */
 
-app.use(rateLimiter);
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (req.path === '/api' || req.path.startsWith('/api/')) {
+    return rateLimiter(req, res, next);
+  }
+  return next();
+});
 
 /* =========================================================
    LOCAL UPLOADS
@@ -544,6 +552,51 @@ app.use(
   '/api/admin/artists',
   artistRoutes,
 );
+
+/* =========================================================
+   FRONTEND STATIC & SPA FALLBACK
+========================================================= */
+
+const frontendDistPath = path.resolve(
+  __dirname,
+  '../../frontend/dist',
+);
+const frontendIndexPath = path.join(
+  frontendDistPath,
+  'index.html',
+);
+
+if (fs.existsSync(frontendDistPath)) {
+  app.use(
+    express.static(frontendDistPath, {
+      index: false,
+    }),
+  );
+
+  app.use(
+    (
+      req: Request,
+      res: Response,
+      next: NextFunction,
+    ) => {
+      if (
+        (req.method !== 'GET' && req.method !== 'HEAD') ||
+        req.path.startsWith('/api/') ||
+        req.path === '/api' ||
+        req.path.startsWith('/health') ||
+        req.path.startsWith('/uploads/')
+      ) {
+        return next();
+      }
+
+      if (fs.existsSync(frontendIndexPath)) {
+        return res.sendFile(frontendIndexPath);
+      }
+
+      return next();
+    },
+  );
+}
 
 /* =========================================================
    404 HANDLER
@@ -852,131 +905,25 @@ async function bootstrap() {
     validateEnvironment();
 
     /* ---------------------------------------------
-       Redis
-    --------------------------------------------- */
-
-    console.log(
-      '[STARTUP] Connecting to Redis...',
-    );
-
-    await connectRedis();
-
-    console.log(
-      '[STARTUP] Redis ready.',
-    );
-
-    /* ---------------------------------------------
-       PostgreSQL
-    --------------------------------------------- */
-
-    console.log(
-      '[STARTUP] Connecting to PostgreSQL...',
-    );
-
-    await prisma.$connect();
-
-    await prisma.$queryRaw`
-      SELECT 1
-    `;
-
-    console.log(
-      '[STARTUP] PostgreSQL connected successfully.',
-    );
-
-    void prunePlaybackData();
-    playbackDataCleanupTimer = setInterval(
-      () => void prunePlaybackData(),
-      60 * 60 * 1000,
-    );
-    playbackDataCleanupTimer.unref();
-
-    /* ---------------------------------------------
-       MEGA
-    --------------------------------------------- */
-
-    console.log(
-      '[STARTUP] Connecting to MEGA...',
-    );
-
-    await megaService.connect();
-
-    console.log(
-      '[STARTUP] MEGA storage ready.',
-    );
-
-    /* ---------------------------------------------
-       Distributed upload recovery
-    --------------------------------------------- */
-
-    await runUploadRecovery();
-
-    /* ---------------------------------------------
-       Start HTTP server
+       Start HTTP server immediately (non-blocking)
     --------------------------------------------- */
 
     server = app.listen(
       PORT,
+      '0.0.0.0',
       () => {
         console.log('');
-
-        console.log(
-          '================================================',
-        );
-
-        console.log(
-          ' Music Player Backend',
-        );
-
-        console.log(
-          ` Instance: ${INSTANCE_ID}`,
-        );
-
-        console.log(
-          ` PID: ${process.pid}`,
-        );
-
-        console.log(
-          ` Port: ${PORT}`,
-        );
-
-        console.log(
-          ` Environment: ${
-            process.env.NODE_ENV ||
-            'development'
-          }`,
-        );
-
-        console.log(
-          ' Redis: connected',
-        );
-
-        console.log(
-          ' PostgreSQL: connected',
-        );
-
-        console.log(
-          ' MEGA: connected',
-        );
-
-        console.log(
-          ' Rate Limiter: Redis',
-        );
-
-        console.log(
-          ' Upload Recovery: Distributed Lock',
-        );
-
-        console.log(
-          '================================================',
-        );
-
+        console.log('================================================');
+        console.log(' Music Player Backend');
+        console.log(` Instance: ${INSTANCE_ID}`);
+        console.log(` PID: ${process.pid}`);
+        console.log(` Port: ${PORT}`);
+        console.log(` Local: http://localhost:${PORT}`);
+        console.log(` Environment: ${process.env.NODE_ENV || 'development'}`);
+        console.log('================================================');
         console.log('');
       },
     );
-
-    /* ---------------------------------------------
-       Server error
-    --------------------------------------------- */
 
     server.on(
       'error',
@@ -989,6 +936,82 @@ async function bootstrap() {
         process.exit(1);
       },
     );
+
+    /* ---------------------------------------------
+       Connect external services in background
+    --------------------------------------------- */
+
+    void (async () => {
+      let redisReady = false;
+      try {
+        console.log('[STARTUP] Connecting to Redis...');
+        await connectRedis();
+        redisReady = (await redis.ping()) === 'PONG';
+        console.log(
+          redisReady
+            ? '[STARTUP] Redis ready.'
+            : '[STARTUP] Redis unavailable — continuing without Redis.',
+        );
+      } catch (redisError) {
+        console.warn(
+          '[STARTUP] Redis unavailable — continuing without Redis:',
+          redisError,
+        );
+      }
+
+      let databaseReady = false;
+      try {
+        console.log('[STARTUP] Connecting to PostgreSQL...');
+        await prisma.$connect();
+        await prisma.$queryRaw`SELECT 1`;
+        databaseReady = true;
+        console.log('[STARTUP] PostgreSQL connected successfully.');
+
+        void prunePlaybackData();
+        playbackDataCleanupTimer = setInterval(
+          () => void prunePlaybackData(),
+          60 * 60 * 1000,
+        );
+        playbackDataCleanupTimer.unref();
+      } catch (dbError) {
+        console.warn(
+          '[STARTUP] PostgreSQL unavailable — continuing without active DB connection:',
+          dbError,
+        );
+      }
+
+      if (megaService.isConfigured()) {
+        try {
+          console.log('[STARTUP] Connecting to MEGA...');
+          await megaService.connect();
+          console.log('[STARTUP] MEGA storage ready.');
+        } catch (megaError) {
+          console.warn(
+            '[STARTUP] MEGA storage unavailable — continuing without MEGA:',
+            megaError,
+          );
+        }
+      } else {
+        console.warn(
+          '[STARTUP] MEGA credentials not configured — skipping MEGA connection.',
+        );
+      }
+
+      if (redisReady && databaseReady) {
+        try {
+          await runUploadRecovery();
+        } catch (recoveryError) {
+          console.warn(
+            '[UPLOAD RECOVERY] Skipping recovery due to startup error:',
+            recoveryError,
+          );
+        }
+      } else {
+        console.warn(
+          '[UPLOAD RECOVERY] Skipping recovery because Redis or PostgreSQL is unavailable.',
+        );
+      }
+    })();
   } catch (error) {
     console.error(
       '[STARTUP] Failed to start server:',
@@ -1063,13 +1086,21 @@ async function shutdown(
   if (server) {
     await new Promise<void>(
       (resolve) => {
+        const forceExitTimer = setTimeout(() => {
+          console.warn('[SHUTDOWN] Closing remaining HTTP connections forcefully.');
+          resolve();
+        }, 3000);
+        forceExitTimer.unref();
+
         server!.close(() => {
+          clearTimeout(forceExitTimer);
           console.log(
             '[SHUTDOWN] HTTP server closed.',
           );
 
           resolve();
         });
+        server!.closeAllConnections?.();
       },
     );
   }

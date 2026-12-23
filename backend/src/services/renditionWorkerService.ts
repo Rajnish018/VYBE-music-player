@@ -726,7 +726,7 @@ async function processJob(job: RenditionJob): Promise<void> {
     }
 
     tempDirectory = await mkdtemp(
-      path.join(tmpdir(), 'vybe-rendition-'),
+      path.join(tmpdir(), 'aura-rendition-'),
     );
     const sourcePath = path.join(tempDirectory, 'source.media');
     const outputPath = path.join(tempDirectory, 'rendition.m4a');

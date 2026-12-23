@@ -98,6 +98,17 @@ function getRequestIdentity(req: Request, category: RateLimitCategory) {
     }
   }
 
+  if (category === 'youtubePlayback') {
+    const requestUrl = new URL(req.originalUrl, 'http://localhost');
+    const videoId = requestUrl.searchParams.get('id') || '';
+    const playback = verifyPlaybackTicket(
+      requestUrl.searchParams.get('ticket') || '',
+    );
+    if (playback && videoId && playback.trackId === `yt:${videoId}`) {
+      return `user:${playback.userId}`;
+    }
+  }
+
   // Authentication routes deliberately remain IP-scoped to slow credential
   // stuffing. For an authenticated request, isolate the quota by credential
   // fingerprint so different users behind one NAT/reverse proxy do not block

@@ -4,13 +4,13 @@ export function formatTime(value) {
   }
 
   const totalSeconds = Math.floor(value);
-  const minutes = Math.floor(
-    totalSeconds / 60,
-  );
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = String(totalSeconds % 60).padStart(2, '0');
 
-  const seconds = String(
-    totalSeconds % 60,
-  ).padStart(2, '0');
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, '0')}:${seconds}`;
+  }
 
   return `${minutes}:${seconds}`;
 }
@@ -24,6 +24,22 @@ export function getTrackCover(track) {
 }
 
 export function normalizeTrack(track) {
+  const hasMusicFiles =
+    Array.isArray(track.musicFiles) && track.musicFiles.length > 0;
+  const youtubeSource = Array.isArray(track.sources)
+    ? track.sources.find(
+        (entry) => entry?.provider === 'youtube' && entry?.sourceId,
+      )
+    : null;
+  const derivedYoutubeId =
+    track.youtubeId ||
+    track.youtubeVideoId ||
+    youtubeSource?.sourceId ||
+    '';
+  const derivedSource =
+    track.source ||
+    (!hasMusicFiles && derivedYoutubeId ? 'youtube' : '');
+
   return {
     id: track.id,
 
@@ -37,7 +53,50 @@ export function normalizeTrack(track) {
 
     album:
       track.album ||
+      track.albumRecord?.name ||
       'Single',
+
+    albumId:
+      track.albumId ||
+      track.albumRecord?.id ||
+      '',
+
+    albumArtist:
+      track.albumArtist ||
+      track.albumRecord?.albumArtist ||
+      '',
+
+    albumRecord:
+      track.albumRecord && typeof track.albumRecord === 'object'
+        ? {
+            id: track.albumRecord.id,
+            name: track.albumRecord.name,
+            albumArtist: track.albumRecord.albumArtist,
+            type: track.albumRecord.type,
+            releaseYear: track.albumRecord.releaseYear,
+            releaseDate: track.albumRecord.releaseDate,
+            thumbnailUrl: track.albumRecord.thumbnailUrl,
+          }
+        : undefined,
+
+    releaseYear:
+      track.releaseYear ??
+      track.albumRecord?.releaseYear ??
+      null,
+
+    trackNumber:
+      track.trackNumber ?? null,
+
+    discNumber:
+      track.discNumber ?? null,
+
+    artistId:
+      track.artistId ||
+      (Array.isArray(track.artists) ? track.artists[0]?.artistId : '') ||
+      '',
+
+    artists:
+      Array.isArray(track.artists) ? track.artists : undefined,
 
     duration:
       Number(track.duration) ||
@@ -58,11 +117,12 @@ export function normalizeTrack(track) {
     /*
      * Existing source URL.
      *
-     * Keep this for MEGA/library tracks and
+     * Keep this for library tracks and
      * other existing track data.
      */
     sourceUrl:
-      track.sourceUrl,
+      track.sourceUrl ||
+      youtubeSource?.sourceUrl,
 
     /*
      * YouTube video ID.
@@ -71,9 +131,7 @@ export function normalizeTrack(track) {
      * q-RP99S_qK0
      */
     youtubeId:
-      track.youtubeId ||
-      track.youtubeVideoId ||
-      '',
+      derivedYoutubeId,
 
     /*
      * Track source.
@@ -83,8 +141,13 @@ export function normalizeTrack(track) {
      * "mega"
      */
     source:
-      track.source ||
-      '',
+      derivedSource,
+
+    sources:
+      Array.isArray(track.sources) ? track.sources : undefined,
+
+    musicFiles:
+      Array.isArray(track.musicFiles) ? track.musicFiles : undefined,
 
     /*
      * Existing behavior preserved.

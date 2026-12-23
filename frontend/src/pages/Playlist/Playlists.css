@@ -2010,7 +2010,7 @@
 
   overflow: hidden;
 
-  color: #ededed;
+  color: var(--text);
 
   font-size: 12px;
 
@@ -2274,7 +2274,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 
-  color: #f5f5f5;
+  color: var(--text);
   font-size: 13px;
   font-weight: 600;
 }
@@ -2285,7 +2285,7 @@
   white-space: nowrap;
 
   margin-top: 4px;
-  color: #999;
+  color: var(--muted);
   font-size: 11px;
 }
 

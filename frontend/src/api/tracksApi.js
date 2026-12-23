@@ -111,11 +111,39 @@ export const tracksApi = {
 
     return asArray(data?.tracks);
   },
+  async searchCatalog(query, token, signal) {
+    const params = new URLSearchParams();
+    const cleanQuery = String(query || '').trim();
+    if (cleanQuery) params.set('q', cleanQuery);
+    params.set('source', 'library');
+    params.set('includeMeta', '1');
+    const data = await request(`/api/tracks/search?${params.toString()}`, { signal }, token);
+    if (Array.isArray(data)) {
+      return { tracks: data, albums: [], artists: [] };
+    }
+    return {
+      tracks: asArray(data?.tracks),
+      albums: asArray(data?.albums),
+      artists: asArray(data?.artists),
+    };
+  },
   async saveYouTube(
     youtubeId,
     token,
     signal,
+    metadata,
   ) {
+    const payload = {
+      youtubeId,
+      ...(metadata && typeof metadata === 'object'
+        ? {
+            title: metadata.title,
+            artist: metadata.artist,
+            duration: metadata.duration,
+            thumbnailUrl: metadata.thumbnailUrl,
+          }
+        : {}),
+    };
     const data =
       await request(
         '/api/tracks/youtube/save',
@@ -125,9 +153,7 @@ export const tracksApi = {
           signal,
 
           body:
-            JSON.stringify({
-              youtubeId,
-            }),
+            JSON.stringify(payload),
         },
         token,
       );

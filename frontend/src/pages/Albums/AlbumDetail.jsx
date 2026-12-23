@@ -10,7 +10,7 @@ import Icon from '../../components/Icons';
 import CoverImage from '../../components/CoverImage';
 import TrackList from '../../components/TrackList';
 import { tracksApi } from '../../api';
-import { getAlbumLookupSelection, selectAlbumDetailTracks } from '../../utils/album';
+import { getAlbumLookupSelection, normalizeAlbumPart, selectAlbumDetailTracks } from '../../utils/album';
 
 import './Albums.css';
 
@@ -22,7 +22,17 @@ function getAlbumCover(tracks) {
   );
 }
 
+function formatTotalDuration(tracks) {
+  const totalSeconds = tracks.reduce((sum, t) => sum + (Number(t?.duration) || 0), 0);
+  if (!totalSeconds) return '';
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.round((totalSeconds % 3600) / 60);
+  if (hours > 0) return `${hours} hr ${minutes} min`;
+  return `${Math.max(1, minutes)} min`;
+}
+
 function AlbumDetail({
+  tracks = [],
   token,
   activeTrack,
   isPlaying,
@@ -48,6 +58,7 @@ function AlbumDetail({
 
   useEffect(() => {
     let cancelled = false;
+    setRemoteAlbum(null);
     setAlbumLoading(true);
     setAlbumError('');
     tracksApi.getAlbum(decodedAlbumKey, token, artistId, undefined, albumArtist, releaseYear, albumId)
@@ -61,21 +72,45 @@ function AlbumDetail({
     return () => { cancelled = true; };
   }, [decodedAlbumKey, token, albumId, artistId, albumArtist, releaseYear]);
 
+  // Show already-loaded library tracks immediately while the authoritative
+  // catalog request completes so navigation feels instant.
+  const localPreviewTracks = useMemo(() => {
+    if (!Array.isArray(tracks) || !tracks.length) return [];
+    const targetName = normalizeAlbumPart(decodedAlbumKey);
+    const targetArtist = normalizeAlbumPart(albumArtist);
+    return tracks.filter((track) => {
+      const trackAlbumId = track?.albumId || track?.albumRecord?.id || '';
+      if (albumId && trackAlbumId && trackAlbumId === albumId) return true;
+      const trackAlbumName = normalizeAlbumPart(track?.albumRecord?.name || track?.album);
+      if (!targetName || trackAlbumName !== targetName) return false;
+      if (albumId && trackAlbumId && trackAlbumId !== albumId) return false;
+      if (targetArtist) {
+        const trackAlbumArtist = normalizeAlbumPart(track?.albumRecord?.albumArtist || track?.albumArtist);
+        if (trackAlbumArtist && trackAlbumArtist !== targetArtist) return false;
+      }
+      return true;
+    });
+  }, [tracks, decodedAlbumKey, albumId, albumArtist]);
+
   /*
-   * Build the album from the complete library.
+   * Build the album from the authoritative catalog response (falling back to
+   * instant local library preview while loading).
    */
   const album = useMemo(() => {
-    // This route is a catalog view. Do not render a similarly named local
-    // library album before the authoritative request has completed.
-    const albumTracks = selectAlbumDetailTracks(remoteAlbum, decodedAlbumKey, Boolean(albumId));
+    const hasAuthoritativeAlbum = Boolean(albumId || remoteAlbum?.id);
+    const albumTracks = remoteAlbum
+      ? selectAlbumDetailTracks(remoteAlbum, decodedAlbumKey, hasAuthoritativeAlbum)
+      : (albumLoading ? localPreviewTracks : []);
 
     if (!albumTracks.length) {
       return null;
     }
 
     const first = albumTracks[0];
+    const storedAlbum = remoteAlbum || first?.albumRecord || null;
 
     const albumName =
+      storedAlbum?.name?.trim() ||
       first?.album?.trim() ||
       'Unknown Album';
 
@@ -129,23 +164,84 @@ function AlbumDetail({
       },
     );
 
+    const artistMap = new Map();
+    sortedTracks.forEach((track) => {
+      const rels = Array.isArray(track?.artists) ? track.artists : [];
+      rels.forEach((rel) => {
+        const name = String(rel?.artist?.name || '').trim();
+        const key = String(rel?.artist?.normalizedName || name).trim();
+        if (name && key && !artistMap.has(key.toLowerCase())) {
+          artistMap.set(key.toLowerCase(), { name, key, id: rel?.artistId || rel?.artist?.id || '' });
+        }
+      });
+    });
+
+    const explicitType = String(storedAlbum?.type || '').toUpperCase();
+    const totalDuration = sortedTracks.reduce((sum, t) => sum + (Number(t?.duration) || 0), 0);
+    const typeLabel = explicitType === 'SINGLE'
+      ? 'Single'
+      : explicitType === 'EP'
+        ? 'EP'
+        : explicitType === 'COMPILATION'
+          ? 'Compilation'
+          : sortedTracks.length >= 7 || totalDuration >= 1800
+            ? 'Album'
+            : sortedTracks.length >= 3
+              ? 'EP'
+              : 'Single';
+
+    const displayArtist = (artists.length > 1 ? 'Various Artists' : '') || storedAlbum?.albumArtist || artist;
+    const primaryArtistLinks = [...artistMap.values()];
+    const matchedSingleLink = displayArtist !== 'Various Artists' && displayArtist !== 'Unknown Artist'
+      ? primaryArtistLinks.find((item) => item.name.toLowerCase() === String(displayArtist).trim().toLowerCase()) ||
+        (primaryArtistLinks.length === 1 ? primaryArtistLinks[0] : { name: displayArtist, key: displayArtist, id: '' })
+      : null;
+
     return {
       name: albumName,
-      artist: remoteAlbum?.albumArtist || artist,
-      year: remoteAlbum?.releaseYear || first?.releaseYear || '',
-      cover: remoteAlbum?.thumbnailUrl || getAlbumCover(
+      artist: displayArtist,
+      artistLink: matchedSingleLink,
+      typeLabel,
+      year: storedAlbum?.releaseYear || first?.releaseYear || '',
+      durationLabel: formatTotalDuration(sortedTracks),
+      cover: storedAlbum?.thumbnailUrl || getAlbumCover(
         sortedTracks,
       ),
       tracks: sortedTracks,
+      isPreview: !remoteAlbum && albumLoading,
     };
   }, [
     remoteAlbum,
+    albumLoading,
+    localPreviewTracks,
     decodedAlbumKey,
     albumId,
   ]);
 
   if (albumLoading && !album) {
-    return <section className="albums-page" aria-busy="true" />;
+    return (
+      <section className="albums-page" aria-busy="true" aria-label="Loading album">
+        <header className="album-hero album-skeleton-hero">
+          <div className="album-hero-cover album-skeleton-block" />
+          <div className="album-hero-info album-skeleton-copy">
+            <div className="album-skeleton-line is-eyebrow" />
+            <div className="album-skeleton-line is-title" />
+            <div className="album-skeleton-line is-artist" />
+            <div className="album-skeleton-line is-meta" />
+            <div className="album-skeleton-button" />
+          </div>
+        </header>
+        <div className="album-skeleton-list" aria-hidden="true">
+          {Array.from({ length: 5 }, (_, idx) => (
+            <div className="album-skeleton-row" key={idx}>
+              <span className="album-skeleton-line is-num" />
+              <span className="album-skeleton-line is-row-title" />
+              <span className="album-skeleton-line is-row-dur" />
+            </div>
+          ))}
+        </div>
+      </section>
+    );
   }
 
   /*
@@ -286,7 +382,7 @@ function AlbumDetail({
 
         <div className="album-hero-info">
           <span className="albums-eyebrow">
-            Album
+            {album.typeLabel || 'Album'}
           </span>
 
           <h1>
@@ -294,7 +390,17 @@ function AlbumDetail({
           </h1>
 
           <p className="album-artist">
-            {album.artist}
+            {album.artistLink?.key ? (
+              <button
+                type="button"
+                className="album-artist-link"
+                onClick={() => navigate(`/artists/${encodeURIComponent(album.artistLink.key)}`)}
+              >
+                {album.artist}
+              </button>
+            ) : (
+              album.artist
+            )}
           </p>
 
           <div className="album-meta">
@@ -310,6 +416,12 @@ function AlbumDetail({
                 ? 'song'
                 : 'songs'}
             </span>
+
+            {album.durationLabel ? (
+              <span>
+                {album.durationLabel}
+              </span>
+            ) : null}
           </div>
 
           {/* =========================
@@ -355,7 +467,11 @@ function AlbumDetail({
           </div>
 
           <span>
-            {album.tracks.length}
+            {album.isPreview ? (
+              <span className="album-sync-note">Updating…</span>
+            ) : (
+              album.tracks.length
+            )}
           </span>
         </div>
 

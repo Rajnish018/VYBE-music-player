@@ -15,6 +15,7 @@ import { createPortal } from 'react-dom';
 
 import Icon from '../../components/Icons';
 import CoverImage from '../../components/CoverImage';
+import ArtistAvatar from '../../components/ArtistAvatar';
 
 import publicArtistsApi from '../../api/publicArtistsApi';
 import { useAppStore } from '../../store/appStore';
@@ -22,7 +23,12 @@ import { useAppStore } from '../../store/appStore';
 import {
     normalizeArtistName,
 } from '../../utils/artistUtils';
-import { buildAlbumRoute, getAlbumIdentity } from '../../utils/album';
+import {
+    buildAlbumRoute,
+    classifyRelease,
+    getAlbumIdentity,
+    isGenericSingleAlbum,
+} from '../../utils/album';
 
 import './ArtistDetail.css';
 
@@ -35,22 +41,22 @@ function getApiOrigin() {
     const configuredUrl =
         import.meta.env.VITE_API_URL;
 
-    if (
-        typeof configuredUrl === 'string' &&
-        configuredUrl.trim()
-    ) {
-        return configuredUrl
-            .trim()
-            .replace(/\/api\/?$/, '')
-            .replace(/\/$/, '');
+    const normalized = typeof configuredUrl === 'string'
+        ? configuredUrl.trim().replace(/\/api\/?$/, '').replace(/\/$/, '')
+        : '';
+
+    if (typeof window !== 'undefined') {
+        const isPageLocal =
+            window.location.hostname === 'localhost' ||
+            window.location.hostname === '127.0.0.1';
+        const isConfiguredLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized);
+
+        if (!normalized || (isConfiguredLocal && !isPageLocal)) {
+            return window.location.origin;
+        }
     }
 
-    /*
-     * Development fallback.
-     *
-     * Your backend is currently running on port 3000.
-     */
-    return 'http://localhost:3000';
+    return normalized || 'http://localhost:3000';
 }
 
 
@@ -139,6 +145,8 @@ function ArtistDetail({
     token,
     activeTrack,
     isPlaying,
+    favoriteIds = new Set(),
+    onToggleFavorite,
     onSelectTrack,
     onTogglePlayback,
 }) {
@@ -329,6 +337,9 @@ function ArtistDetail({
         popularVisibleCount,
         setPopularVisibleCount,
     ] = useState(5);
+    const [discographyTab, setDiscographyTab] = useState('all');
+    const [discographyShowAll, setDiscographyShowAll] = useState(false);
+    const [likedShowAll, setLikedShowAll] = useState(false);
 
     const heroRef = useRef(null);
 
@@ -843,21 +854,34 @@ function ArtistDetail({
         if (!artistRecord?.id || followRequestRef.current || followStatusLoading) return;
         const target = artistRecord;
         const requestToken = token;
+        const previousFollowed = Boolean(isFollowing);
+        const nextFollowed = !previousFollowed;
         followRequestRef.current = true;
         setFollowLoading(true);
         setFollowError('');
+
+        // Update UI state immediately before calling the API.
+        if (currentFollowTarget.current.token === requestToken) {
+            useAppStore.getState().updateArtistDiscovery(target, nextFollowed);
+            if (currentFollowTarget.current.artistId === target.id) setIsFollowing(nextFollowed);
+        }
+
         try {
-            const data = isFollowing
+            const data = previousFollowed
                 ? await publicArtistsApi.unfollow(requestToken, target.id)
                 : await publicArtistsApi.follow(requestToken, target.id);
-            const followed = Boolean(data.followed);
+            const confirmedFollowed = typeof data?.followed === 'boolean' ? data.followed : nextFollowed;
             if (currentFollowTarget.current.token === requestToken) {
-                useAppStore.getState().updateArtistDiscovery(target, followed);
-                if (currentFollowTarget.current.artistId === target.id) setIsFollowing(followed);
+                useAppStore.getState().updateArtistDiscovery(target, confirmedFollowed);
+                if (currentFollowTarget.current.artistId === target.id) setIsFollowing(confirmedFollowed);
             }
         } catch {
-            if (currentFollowTarget.current.token === requestToken && currentFollowTarget.current.artistId === target.id) {
-                setFollowError('Unable to update your follow. Please try again.');
+            if (currentFollowTarget.current.token === requestToken) {
+                useAppStore.getState().updateArtistDiscovery(target, previousFollowed);
+                if (currentFollowTarget.current.artistId === target.id) {
+                    setIsFollowing(previousFollowed);
+                    setFollowError('Unable to update your follow. Please try again.');
+                }
             }
         } finally {
             followRequestRef.current = false;
@@ -868,112 +892,122 @@ function ArtistDetail({
 
     useEffect(() => {
         setPopularVisibleCount(5);
+        setDiscographyTab('all');
+        setDiscographyShowAll(false);
+        setLikedShowAll(false);
     }, [artistKey]);
 
 
     /* =====================================================
-       ALBUMS
+       LIKED SONGS BY THIS ARTIST
     ===================================================== */
 
-    const albums =
-        useMemo(() => {
-            const grouped =
-                new Map();
+    const favoriteIdSet = useMemo(() => {
+        if (favoriteIds instanceof Set) return favoriteIds;
+        return new Set(Array.isArray(favoriteIds) ? favoriteIds : []);
+    }, [favoriteIds]);
 
-            artistTracks.forEach(
-                (track) => {
-                    const albumName =
-                        typeof track?.album ===
-                        'string'
-                            ? track.album.trim()
-                            : '';
-
-                    if (!albumName) {
-                        return;
-                    }
-
-                    const key = getAlbumIdentity(track);
-
-                    if (
-                        !grouped.has(key)
-                    ) {
-                        grouped.set(
-                            key,
-                            []
-                        );
-                    }
-
-                    grouped
-                        .get(key)
-                        .push(track);
-                }
-            );
+    const likedArtistTracks = useMemo(() => {
+        if (!favoriteIdSet.size) return [];
+        const seen = new Set();
+        const combined = [...artistTracks, ...(Array.isArray(tracks) ? tracks.filter((t) => {
+            const normKey = artist?.normalizedName || requestedNormalized;
+            if (!normKey) return false;
+            const rels = Array.isArray(t?.artists) ? t.artists : [];
+            if (rels.some((rel) => normalizeArtistName(rel?.artist?.normalizedName || rel?.artist?.name) === normKey || (artist?.id && rel?.artistId === artist.id))) {
+                return true;
+            }
+            return normalizeArtistName(t?.artist || '').split(',').map((s) => s.trim()).includes(normKey);
+        }) : [])];
+        return combined.filter((track) => {
+            const id = String(track?.id || '');
+            if (!id || seen.has(id) || !favoriteIdSet.has(track.id)) return false;
+            seen.add(id);
+            return true;
+        });
+    }, [artistTracks, tracks, favoriteIdSet, artist?.id, artist?.normalizedName, requestedNormalized]);
 
 
-            return [
-                ...grouped.entries(),
-            ]
-                .map(
-                    ([
-                        key,
-                        albumTracks,
-                    ]) => {
-                        const first =
-                            albumTracks[0];
+    /* =====================================================
+       DISCOGRAPHY (ALBUMS / SINGLES & EPS / APPEARS ON)
+    ===================================================== */
 
-                        return {
-                            key,
+    const releases = useMemo(() => {
+        const grouped = new Map();
 
-                            name:
-                                first?.album ||
-                                'Unknown Album',
+        artistTracks.forEach((track) => {
+            const rawAlbum = typeof track?.albumRecord?.name === 'string' && track.albumRecord.name.trim()
+                ? track.albumRecord.name.trim()
+                : typeof track?.album === 'string'
+                    ? track.album.trim()
+                    : '';
 
-                            albumId: first?.albumId || '',
+            const standalone = !track?.albumId || isGenericSingleAlbum(rawAlbum);
+            const key = standalone
+                ? `standalone-track:${track.id}`
+                : getAlbumIdentity(track);
 
-                            year:
-                                first?.releaseYear ||
-                                '',
+            if (!grouped.has(key)) {
+                grouped.set(key, { standalone, tracks: [] });
+            }
 
-                            cover:
-                                albumTracks.find(
-                                    (track) =>
-                                        track?.thumbnailUrl
-                                )?.thumbnailUrl ||
-                                '',
+            grouped.get(key).tracks.push(track);
+        });
 
-                            tracks:
-                                albumTracks,
-                        };
-                    }
-                )
-                .sort(
-                    (a, b) => {
-                        const yearA =
-                            Number(
-                                a.year
-                            ) || 0;
+        return [...grouped.entries()]
+            .map(([key, group]) => {
+                const releaseTracks = group.tracks;
+                const first = releaseTracks[0];
+                const albumRecord = first?.albumRecord || null;
+                const name = group.standalone
+                    ? (first?.title || 'Untitled single')
+                    : (albumRecord?.name || first?.album || 'Unknown Album');
+                const albumId = group.standalone ? '' : (albumRecord?.id || first?.albumId || '');
+                const year = albumRecord?.releaseYear || first?.releaseYear || '';
+                const classification = classifyRelease({
+                    name: group.standalone ? 'Single' : name,
+                    albumId,
+                    albumRecord,
+                    tracks: releaseTracks,
+                    artistId: artist?.id || '',
+                    artistNormalizedName: artist?.normalizedName || requestedNormalized,
+                });
 
-                        const yearB =
-                            Number(
-                                b.year
-                            ) || 0;
+                return {
+                    key,
+                    name,
+                    albumId,
+                    year,
+                    cover: albumRecord?.thumbnailUrl ||
+                        releaseTracks.find((track) => track?.thumbnailUrl)?.thumbnailUrl ||
+                        '',
+                    tracks: releaseTracks,
+                    isStandalone: group.standalone,
+                    label: group.standalone ? 'Single' : classification.label,
+                    bucket: classification.appearsOn ? 'appearsOn' : classification.bucket,
+                };
+            })
+            .sort((a, b) => {
+                const yearA = Number(a.year) || 0;
+                const yearB = Number(b.year) || 0;
+                if (yearB !== yearA) return yearB - yearA;
+                return a.name.localeCompare(b.name);
+            });
+    }, [artistTracks, artist?.id, artist?.normalizedName, requestedNormalized]);
 
-                        if (
-                            yearB !==
-                            yearA
-                        ) {
-                            return (
-                                yearB -
-                                yearA
-                            );
-                        }
+    const discographyBuckets = useMemo(() => ({
+        all: releases,
+        albums: releases.filter((item) => item.bucket === 'albums'),
+        singles: releases.filter((item) => item.bucket === 'singles'),
+        appearsOn: releases.filter((item) => item.bucket === 'appearsOn'),
+    }), [releases]);
 
-                        return a.name.localeCompare(
-                            b.name
-                        );
-                    }
-                );
-        }, [artistTracks]);
+    const albums = discographyBuckets.albums;
+    const activeDiscographyItems = discographyBuckets[discographyTab] || releases;
+    const visibleDiscographyItems = discographyShowAll
+        ? activeDiscographyItems
+        : activeDiscographyItems.slice(0, 5);
+    const artistPickRelease = albums[0] || releases[0] || null;
 
 
     /* =====================================================
@@ -1203,20 +1237,12 @@ function ArtistDetail({
 
                 <div className="artist-detail-hero-image">
 
-                    {artist.cover ? (
-                        <CoverImage
-                            src={
-                                artist.cover
-                            }
-                            token={
-                                token
-                            }
-                        />
-                    ) : (
-                        <div className="artist-detail-placeholder">
-                            <Icon name="user" />
-                        </div>
-                    )}
+                    <ArtistAvatar
+                        name={artist.name}
+                        src={artist.cover}
+                        token={token}
+                        size="lg"
+                    />
 
                 </div>
 
@@ -1362,6 +1388,77 @@ function ArtistDetail({
 
 
             {/* =================================================
+                SONGS YOU LIKED
+            ================================================= */}
+
+            {likedArtistTracks.length > 0 ? (
+                <section className="artist-section artist-liked-section" aria-labelledby="artist-liked-title">
+                    <div className="artist-section-header">
+                        <h2 id="artist-liked-title">Songs you liked</h2>
+                        {likedArtistTracks.length > 5 ? (
+                            <button
+                                type="button"
+                                className="artist-show-all"
+                                onClick={() => setLikedShowAll((current) => !current)}
+                            >
+                                {likedShowAll ? 'Show less' : `Show all (${likedArtistTracks.length})`}
+                            </button>
+                        ) : null}
+                    </div>
+
+                    <div className="artist-liked-strip">
+                        {(likedShowAll ? likedArtistTracks : likedArtistTracks.slice(0, 5)).map((track) => {
+                            const playing = isTrackPlaying(track);
+                            return (
+                                <div
+                                    key={track.id}
+                                    role="button"
+                                    tabIndex={0}
+                                    className={`artist-liked-card ${playing ? 'artist-liked-card-active' : ''}`}
+                                    onClick={() => onSelectTrack?.(track.id, likedArtistTracks, true)}
+                                    onKeyDown={(event) => {
+                                        if (event.key === 'Enter' || event.key === ' ') {
+                                            event.preventDefault();
+                                            onSelectTrack?.(track.id, likedArtistTracks, true);
+                                        }
+                                    }}
+                                >
+                                    <div className="artist-liked-cover">
+                                        <CoverImage src={track.thumbnailUrl} token={token} />
+                                    </div>
+                                    <div className="artist-liked-meta">
+                                        <strong title={track.title || 'Unknown title'}>
+                                            {track.title || 'Unknown title'}
+                                        </strong>
+                                        <span>
+                                            {track.album && !isGenericSingleAlbum(track.album)
+                                                ? track.album
+                                                : 'Single'}
+                                        </span>
+                                    </div>
+                                    {typeof onToggleFavorite === 'function' ? (
+                                        <button
+                                            type="button"
+                                            className="artist-song-like active"
+                                            aria-label={`Remove ${track.title || 'song'} from favorites`}
+                                            title="Remove from favorites"
+                                            onClick={(event) => {
+                                                event.stopPropagation();
+                                                void onToggleFavorite(track.id, track);
+                                            }}
+                                        >
+                                            <Icon name="heart" />
+                                        </button>
+                                    ) : null}
+                                </div>
+                            );
+                        })}
+                    </div>
+                </section>
+            ) : null}
+
+
+            {/* =================================================
                 POPULAR
             ================================================= */}
 
@@ -1388,10 +1485,15 @@ function ArtistDetail({
                                 isTrackPlaying(
                                     track
                                 );
+                            const liked = favoriteIdSet.has(track.id);
+                            const hasRealAlbum = Boolean(
+                                track.album && !isGenericSingleAlbum(track.album),
+                            );
 
                             return (
-                                <button
-                                    type="button"
+                                <div
+                                    role="button"
+                                    tabIndex={0}
                                     className={`artist-song-row ${
                                         playing
                                             ? 'artist-song-row-active'
@@ -1405,6 +1507,12 @@ function ArtistDetail({
                                             track
                                         )
                                     }
+                                    onKeyDown={(event) => {
+                                        if (event.key === 'Enter' || event.key === ' ') {
+                                            event.preventDefault();
+                                            playSong(track);
+                                        }
+                                    }}
                                 >
 
                                     <span className="artist-song-number">
@@ -1441,13 +1549,29 @@ function ArtistDetail({
                                                 'Unknown title'}
                                         </strong>
 
-                                        {track.album ? (
-                                            <span>
-                                                {
-                                                    track.album
-                                                }
-                                            </span>
-                                        ) : null}
+                                        {hasRealAlbum ? (
+                                            <button
+                                                type="button"
+                                                className="artist-song-album-link"
+                                                onClick={(event) => {
+                                                    event.stopPropagation();
+                                                    const explicitAlbumArtist = String(track.albumRecord?.albumArtist || track.albumArtist || '').trim();
+                                                    const resolvedAlbumId = track.albumId || track.albumRecord?.id || '';
+                                                    navigate(buildAlbumRoute(track.album, explicitAlbumArtist ? (artist.id || '') : '', resolvedAlbumId), {
+                                                        state: {
+                                                            albumId: resolvedAlbumId,
+                                                            albumArtist: explicitAlbumArtist,
+                                                            artistId: explicitAlbumArtist ? (artist.id || '') : '',
+                                                            releaseYear: track.releaseYear || track.albumRecord?.releaseYear || null,
+                                                        },
+                                                    });
+                                                }}
+                                            >
+                                                {track.album}
+                                            </button>
+                                        ) : (
+                                            <span>Single</span>
+                                        )}
 
                                     </div>
 
@@ -1457,6 +1581,20 @@ function ArtistDetail({
                                             '—'}
                                     </span>
 
+                                    {typeof onToggleFavorite === 'function' ? (
+                                        <button
+                                            type="button"
+                                            className={`artist-song-like ${liked ? 'active' : ''}`}
+                                            aria-label={liked ? `Remove ${track.title || 'song'} from favorites` : `Add ${track.title || 'song'} to favorites`}
+                                            title={liked ? 'Remove from favorites' : 'Add to favorites'}
+                                            onClick={(event) => {
+                                                event.stopPropagation();
+                                                void onToggleFavorite(track.id, track);
+                                            }}
+                                        >
+                                            <Icon name="heart" />
+                                        </button>
+                                    ) : null}
 
                                     <span className="artist-song-duration">
                                         {track.duration
@@ -1466,7 +1604,7 @@ function ArtistDetail({
                                             : '—'}
                                     </span>
 
-                                </button>
+                                </div>
                             );
                         }
                     )}
@@ -1493,8 +1631,7 @@ function ArtistDetail({
                 ARTIST PICK
             ================================================= */}
 
-            {albums.length >
-            0 ? (
+            {artistPickRelease ? (
                 <section className="artist-section artist-pick-section">
 
                     <div className="artist-section-header">
@@ -1510,29 +1647,30 @@ function ArtistDetail({
                         type="button"
                         className="artist-pick-card"
                         onClick={() => {
-
-                            const first =
-                                albums[0]
-                                    ?.tracks?.[0];
-
-                            if (first) {
-                                playSong(
-                                    first
-                                );
+                            if (artistPickRelease.isStandalone) {
+                                const first = artistPickRelease.tracks[0];
+                                if (first) playSong(first);
+                                return;
                             }
-
+                            const firstPickTrack = artistPickRelease.tracks?.[0];
+                            const explicitPickArtist = String(firstPickTrack?.albumRecord?.albumArtist || firstPickTrack?.albumArtist || '').trim();
+                            const resolvedPickAlbumId = artistPickRelease.albumId || firstPickTrack?.albumId || firstPickTrack?.albumRecord?.id || '';
+                            navigate(buildAlbumRoute(artistPickRelease.name, explicitPickArtist ? (artist.id || '') : '', resolvedPickAlbumId), {
+                                state: {
+                                    albumId: resolvedPickAlbumId,
+                                    albumArtist: explicitPickArtist,
+                                    artistId: explicitPickArtist ? (artist.id || '') : '',
+                                    releaseYear: artistPickRelease.year || null,
+                                },
+                            });
                         }}
                     >
 
                         <div className="artist-pick-cover">
 
                             <CoverImage
-                                src={
-                                    albums[0].cover
-                                }
-                                token={
-                                    token
-                                }
+                                src={artistPickRelease.cover}
+                                token={token}
                             />
 
                         </div>
@@ -1545,15 +1683,14 @@ function ArtistDetail({
                             </span>
 
                             <strong>
-                                {albums[0].name}
+                                {artistPickRelease.name}
                             </strong>
 
                             <small>
-                                {albums[0].year
-                                    ? `${albums[0].year} · `
+                                {artistPickRelease.year
+                                    ? `${artistPickRelease.year} · `
                                     : ''}
-
-                                Album
+                                {artistPickRelease.label}
                             </small>
 
                         </div>
@@ -1576,110 +1713,131 @@ function ArtistDetail({
                         Discography
                     </h2>
 
-                    {albums.length >
-                    5 ? (
+                    {activeDiscographyItems.length > 5 ? (
                         <button
                             type="button"
                             className="artist-show-all"
+                            onClick={() => setDiscographyShowAll((current) => !current)}
                         >
-                            Show all
+                            {discographyShowAll ? 'Show less' : `Show all (${activeDiscographyItems.length})`}
                         </button>
                     ) : null}
 
                 </div>
 
+                {releases.length > 0 ? (
+                    <div className="artist-discography-tabs" role="tablist" aria-label="Discography categories">
+                        {[
+                            { id: 'all', label: 'All', count: discographyBuckets.all.length },
+                            { id: 'albums', label: 'Albums', count: discographyBuckets.albums.length },
+                            { id: 'singles', label: 'Singles & EPs', count: discographyBuckets.singles.length },
+                            { id: 'appearsOn', label: 'Appears on', count: discographyBuckets.appearsOn.length },
+                        ]
+                            .filter((tab) => tab.id === 'all' || tab.count > 0)
+                            .map((tab) => (
+                                <button
+                                    key={tab.id}
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={discographyTab === tab.id}
+                                    className={`artist-discography-tab ${discographyTab === tab.id ? 'active' : ''}`}
+                                    onClick={() => {
+                                        setDiscographyTab(tab.id);
+                                        setDiscographyShowAll(false);
+                                    }}
+                                >
+                                    {tab.label}
+                                    <span>{tab.count}</span>
+                                </button>
+                            ))}
+                    </div>
+                ) : null}
 
-                {albums.length >
-                0 ? (
+
+                {visibleDiscographyItems.length > 0 ? (
                     <div className="artist-albums-row">
 
-                        {albums
-                            .slice(
-                                0,
-                                5
-                            )
-                            .map(
-                                (
-                                    album
-                                ) => (
-                                    <article
-                                        role="button"
-                                        tabIndex={0}
-                                        className="artist-album-card"
-                                        key={
-                                            album.key
+                        {visibleDiscographyItems.map((release) => {
+                            const activeInRelease = release.tracks.some(
+                                (track) => String(track.id) === String(activeTrack?.id),
+                            );
+                            const openReleaseCard = () => {
+                                if (release.isStandalone) {
+                                    if (release.tracks[0]) playSong(release.tracks[0]);
+                                    return;
+                                }
+                                const firstReleaseTrack = release.tracks?.[0];
+                                const explicitReleaseArtist = String(firstReleaseTrack?.albumRecord?.albumArtist || firstReleaseTrack?.albumArtist || '').trim();
+                                const resolvedReleaseAlbumId = release.albumId || firstReleaseTrack?.albumId || firstReleaseTrack?.albumRecord?.id || '';
+                                navigate(buildAlbumRoute(release.name, explicitReleaseArtist ? (artist.id || '') : '', resolvedReleaseAlbumId), {
+                                    state: {
+                                        albumId: resolvedReleaseAlbumId,
+                                        albumArtist: explicitReleaseArtist,
+                                        artistId: explicitReleaseArtist ? (artist.id || '') : '',
+                                        releaseYear: release.year || null,
+                                    },
+                                });
+                            };
+
+                            return (
+                                <article
+                                    role="button"
+                                    tabIndex={0}
+                                    className="artist-album-card"
+                                    key={release.key}
+                                    onClick={openReleaseCard}
+                                    onKeyDown={(event) => {
+                                        if (event.key === 'Enter' || event.key === ' ') {
+                                            event.preventDefault();
+                                            openReleaseCard();
                                         }
-                                        onClick={() => {
+                                    }}
+                                >
 
-                                            navigate(buildAlbumRoute(album.name, artist.id || '', album.albumId));
+                                    <div className="artist-album-cover">
 
-                                        }}
-                                        onKeyDown={(event) => {
-                                            if (event.key === 'Enter' || event.key === ' ') {
-                                                event.preventDefault();
-                                                navigate(buildAlbumRoute(album.name, artist.id || '', album.albumId));
+                                        <CoverImage
+                                            src={release.cover}
+                                            token={token}
+                                        />
+
+                                    </div>
+
+
+                                    <strong title={release.name}>
+                                        {release.name}
+                                    </strong>
+
+
+                                    <span>
+                                        {release.year ? `${release.year} · ` : ''}
+                                        {release.label}
+                                    </span>
+
+                                    <button
+                                        type="button"
+                                        className="artist-album-play"
+                                        aria-label={`${activeInRelease && isPlaying ? 'Pause' : 'Play'} ${release.name}`}
+                                        onClick={(event) => {
+                                            event.stopPropagation();
+                                            if (activeInRelease && isPlaying) {
+                                                onTogglePlayback?.();
+                                            } else if (release.tracks[0]) {
+                                                onSelectTrack?.(release.tracks[0].id, release.tracks, true);
                                             }
                                         }}
                                     >
+                                        <Icon name={activeInRelease && isPlaying ? 'pause' : 'play'} />
+                                    </button>
 
-                                        <div className="artist-album-cover">
-
-                                            <CoverImage
-                                                src={
-                                                    album.cover
-                                                }
-                                                token={
-                                                    token
-                                                }
-                                            />
-
-                                        </div>
-
-
-                                        <strong
-                                            title={
-                                                album.name
-                                            }
-                                        >
-                                            {
-                                                album.name
-                                            }
-                                        </strong>
-
-
-                                        <span>
-                                            {album.year
-                                                ? `${album.year} · `
-                                                : ''}
-
-                                            Album
-                                        </span>
-
-                                        <button
-                                            type="button"
-                                            className="artist-album-play"
-                                            aria-label={`${album.tracks.some((track) => String(track.id) === String(activeTrack?.id)) && isPlaying ? 'Pause' : 'Play'} ${album.name}`}
-                                            onClick={(event) => {
-                                                event.stopPropagation();
-                                                const activeInAlbum = album.tracks.some((track) => String(track.id) === String(activeTrack?.id));
-                                                if (activeInAlbum && isPlaying) {
-                                                    onTogglePlayback?.();
-                                                } else if (album.tracks[0]) {
-                                                    onSelectTrack?.(album.tracks[0].id, album.tracks, true);
-                                                }
-                                            }}
-                                        >
-                                            <Icon name={album.tracks.some((track) => String(track.id) === String(activeTrack?.id)) && isPlaying ? 'pause' : 'play'} />
-                                        </button>
-
-                                    </article>
-                                )
-                            )}
+                                </article>
+                            );
+                        })}
 
                     </div>
                 ) : (
                     <p className="artist-no-content">
-                        No albums available.
+                        No releases available in this category.
                     </p>
                 )}
 
@@ -1826,18 +1984,11 @@ function ArtistDetail({
 
                                         <div className="artist-related-image">
 
-                                            {relatedCover ? (
-                                                <CoverImage
-                                                    src={
-                                                        relatedCover
-                                                    }
-                                                    token={
-                                                        token
-                                                    }
-                                                />
-                                            ) : (
-                                                <Icon name="user" />
-                                            )}
+                                            <ArtistAvatar
+                                                name={related.name}
+                                                src={relatedCover}
+                                                token={token}
+                                            />
 
 
                                             <span

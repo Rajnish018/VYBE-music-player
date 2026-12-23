@@ -1,5 +1,9 @@
 import { favoritesApi } from '../api';
 import { useAppStore } from '../store/appStore';
+import {
+  applyOptimisticFavoriteToggle,
+  revertOptimisticFavoriteToggle,
+} from '../utils/optimisticUpdates';
 
 function findTrack(trackId) {
   const { libraryTracks, tracks } =
@@ -37,12 +41,15 @@ function setPending(trackId, pending) {
 
 export async function toggleFavorite({
   trackId,
+  trackHint = null,
   token,
   favoriteIds,
   setFavoriteTracks,
   setPlaybackError,
   logout,
 }) {
+  if (!trackId) return;
+
   const {
     pendingFavoriteTrackIds,
     favoriteTracks,
@@ -55,21 +62,31 @@ export async function toggleFavorite({
   }
 
   const wasFavorite =
-    favoriteIds.has(trackId);
+    favoriteIds instanceof Set
+      ? favoriteIds.has(trackId)
+      : favoriteTracks.some((item) => item?.id === trackId);
 
-  const previousFavorites =
-    favoriteTracks;
+  const previousIndex = favoriteTracks.findIndex(
+    (item) => item?.id === trackId,
+  );
+  const previousTrack =
+    previousIndex >= 0 ? favoriteTracks[previousIndex] : null;
+  const optimisticTrack =
+    trackHint || findTrack(trackId) || previousTrack || { id: trackId };
 
+  // Update the UI immediately before waiting for the network request.
   setPending(trackId, true);
+  setFavoriteTracks((current) =>
+    applyOptimisticFavoriteToggle({
+      currentFavorites: current,
+      trackId,
+      fallbackTrack: optimisticTrack,
+      shouldBeFavorite: !wasFavorite,
+    }),
+  );
 
   try {
     if (wasFavorite) {
-      setFavoriteTracks((current) =>
-        current.filter(
-          (track) => track.id !== trackId,
-        ),
-      );
-
       await favoritesApi.remove(
         trackId,
         token,
@@ -78,27 +95,6 @@ export async function toggleFavorite({
       void useAppStore.getState().refreshRecommendations().catch(() => {});
 
       return;
-    }
-
-    const optimisticTrack =
-      findTrack(trackId);
-
-    if (optimisticTrack) {
-      setFavoriteTracks((current) => {
-        if (
-          current.some(
-            (track) =>
-              track.id === trackId,
-          )
-        ) {
-          return current;
-        }
-
-        return [
-          optimisticTrack,
-          ...current,
-        ];
-      });
     }
 
     const { track } =
@@ -124,19 +120,27 @@ export async function toggleFavorite({
       });
     }
   } catch (error) {
-    setFavoriteTracks(
-      previousFavorites,
+    // Revert only this track so concurrent favorite toggles are preserved.
+    setFavoriteTracks((current) =>
+      revertOptimisticFavoriteToggle({
+        currentFavorites: current,
+        trackId,
+        wasFavorite,
+        previousTrack,
+        previousIndex: previousIndex >= 0 ? previousIndex : 0,
+      }),
     );
 
-    if (error.status === 401) {
-      logout();
+    if (error?.status === 401) {
+      logout?.();
       return;
     }
 
-    setPlaybackError(
-      error.message ||
+    setPlaybackError?.(
+      error?.message ||
         'Could not update favorites.',
     );
+    throw error;
   } finally {
     setPending(trackId, false);
   }

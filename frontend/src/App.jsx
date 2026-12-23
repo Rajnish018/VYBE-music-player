@@ -98,6 +98,10 @@ function AppRoutes() {
     setVolume,
     theme,
     setTheme,
+    reduceMotion,
+    setReduceMotion,
+    compactDensity,
+    setCompactDensity,
   } = useSettings();
 
   const navigate = useCallback(
@@ -176,10 +180,13 @@ function AppRoutes() {
     discoverQuery,
     discoverSource,
     discoverResults,
+    discoverAlbums,
+    discoverArtists,
     discoverLoading,
     discoverLoadingMore,
     discoverHasMore,
     discoverError,
+    discoverLoadMoreError,
     setDiscoverQuery,
     setDiscoverSource,
     loadMoreDiscoverResults,
@@ -238,10 +245,13 @@ function AppRoutes() {
         discoverQuery={discoverQuery}
         discoverSource={discoverSource}
         discoverResults={discoverResults}
+        discoverAlbums={discoverAlbums}
+        discoverArtists={discoverArtists}
         discoverLoading={discoverLoading}
         discoverLoadingMore={discoverLoadingMore}
         discoverHasMore={discoverHasMore}
         discoverError={discoverError}
+        discoverLoadMoreError={discoverLoadMoreError}
         setDiscoverQuery={setDiscoverQuery}
         setDiscoverSource={setDiscoverSource}
         loadMoreDiscoverResults={loadMoreDiscoverResults}
@@ -254,6 +264,10 @@ function AppRoutes() {
         refreshLibrary={refreshLibrary}
         theme={theme}
         setTheme={setTheme}
+        reduceMotion={reduceMotion}
+        setReduceMotion={setReduceMotion}
+        compactDensity={compactDensity}
+        setCompactDensity={setCompactDensity}
         volume={volume}
         setVolume={setVolume}
       />
@@ -296,10 +310,13 @@ function AuthenticatedApp({
   discoverQuery,
   discoverSource,
   discoverResults,
+  discoverAlbums,
+  discoverArtists,
   discoverLoading,
   discoverLoadingMore,
   discoverHasMore,
   discoverError,
+  discoverLoadMoreError,
   setDiscoverQuery,
   setDiscoverSource,
   loadMoreDiscoverResults,
@@ -310,12 +327,17 @@ function AuthenticatedApp({
   refreshLibrary,
   theme,
   setTheme,
+  reduceMotion,
+  setReduceMotion,
+  compactDensity,
+  setCompactDensity,
   volume,
   setVolume,
 }) {
   const {
     activeTrack,
     activeIndex,
+    queue,
     isPlaying,
     isLoadingAudio,
     playbackError,
@@ -325,6 +347,10 @@ function AuthenticatedApp({
     setPlaybackQuality,
     availableAudioQualities,
     isHlsAvailable,
+    isLiveStream,
+    isUsingActiveYoutubeFallback,
+    youtubeEmbedExpanded,
+    setYoutubeEmbedExpanded,
     qualityFallbackMessage,
     setPlaybackError,
     stopPlayback,
@@ -332,6 +358,9 @@ function AuthenticatedApp({
     playTrackAt,
     togglePlayback,
     seekTo,
+    addToQueue,
+    removeFromQueue,
+    clearQueue,
     nextTrack,
     previousTrack,
     shuffle,
@@ -340,6 +369,40 @@ function AuthenticatedApp({
     cycleRepeat,
   } = usePlayer();
   const albumSyncRef = useRef(new Set());
+
+  useEffect(() => {
+    if (!token || !activeTrack?.id) return undefined;
+
+    const onKeyDown = (event) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.tagName === 'BUTTON' ||
+          target.tagName === 'A' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (event.code === 'Space') {
+        event.preventDefault();
+        togglePlayback();
+      } else if (!isLiveStream && event.key === 'ArrowRight') {
+        event.preventDefault();
+        seekTo(Math.min(progressMax || Infinity, (progressValue || 0) + 5));
+      } else if (!isLiveStream && event.key === 'ArrowLeft') {
+        event.preventDefault();
+        seekTo(Math.max(0, (progressValue || 0) - 5));
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [token, activeTrack?.id, isLiveStream, progressMax, progressValue, togglePlayback, seekTo]);
 
   const syncAlbumToLibrary = useCallback((albumTracks) => {
     const first = Array.isArray(albumTracks) ? albumTracks[0] : null;
@@ -542,9 +605,10 @@ function AuthenticatedApp({
     navigate('/login');
   }
 
-  function toggleFavorite(trackId) {
+  function toggleFavorite(trackId, trackHint = null) {
     return toggleFavoriteHandler({
       trackId,
+      trackHint,
       token,
       favoriteIds,
       setFavoriteTracks,
@@ -564,13 +628,13 @@ function AuthenticatedApp({
     });
   }
 
-  async function saveYouTubeToMega(youtubeId) {
+  async function saveYouTubeToMega(youtubeId, metadata) {
     if (!token || !youtubeId) {
       throw new Error('You must be logged in to save a YouTube track.');
     }
 
     try {
-      const result = await tracksApi.saveYouTube(youtubeId, token);
+      const result = await tracksApi.saveYouTube(youtubeId, token, undefined, metadata);
       if (result?.track?.id) {
         addTrackToLibrary(result.track);
       }
@@ -605,6 +669,44 @@ function AuthenticatedApp({
         />
 
         <main className="content">
+          {admin.uploadBanner ? (
+            <div
+              className={`bg-upload-banner is-${admin.uploadBanner.type}`}
+              role={admin.uploadBanner.type === 'error' ? 'alert' : 'status'}
+              aria-live="polite"
+            >
+              <div className="bg-upload-banner-main">
+                {admin.uploadBanner.type === 'loading' ? (
+                  <span className="bg-upload-spinner" aria-hidden="true" />
+                ) : (
+                  <span className="bg-upload-dot" aria-hidden="true" />
+                )}
+                <div className="bg-upload-copy">
+                  <strong>{admin.uploadBanner.title}</strong>
+                  <span>{admin.uploadBanner.detail}</span>
+                </div>
+              </div>
+              <div className="bg-upload-actions">
+                {location.pathname !== '/admin' ? (
+                  <button
+                    type="button"
+                    className="bg-upload-link"
+                    onClick={() => navigate('/admin')}
+                  >
+                    View queue
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="bg-upload-dismiss"
+                  aria-label="Dismiss upload status"
+                  onClick={admin.dismissUploadBanner}
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          ) : null}
           <Suspense fallback={<Loading text="Loading page..." />}>
             {content}
           </Suspense>
@@ -613,13 +715,20 @@ function AuthenticatedApp({
         <Player
           activeTrack={activeTrack}
           activeIndex={activeIndex}
+          queue={queue}
           isPlaying={isPlaying}
           isLoading={isLoadingAudio}
           playbackError={playbackError}
+          onDismissError={() => setPlaybackError('')}
           progressMax={progressMax}
           progressValue={progressValue}
           volume={volume}
           onPlayTrackAt={playTrackAt}
+          onRemoveFromQueue={removeFromQueue}
+          onClearQueue={clearQueue}
+          favoriteIds={favoriteIds}
+          onToggleFavorite={toggleFavorite}
+          onSaveYouTube={saveYouTubeToMega}
           onTogglePlayback={togglePlayback}
           onSeek={seekTo}
           onVolumeChange={setVolume}
@@ -633,6 +742,11 @@ function AuthenticatedApp({
           onPlaybackQualityChange={setPlaybackQuality}
           availableAudioQualities={availableAudioQualities}
           isHlsAvailable={isHlsAvailable}
+          isLiveStream={isLiveStream}
+          isYoutubeEmbedActive={isUsingActiveYoutubeFallback}
+          isYoutubeEmbedExpanded={youtubeEmbedExpanded}
+          onToggleYoutubeEmbed={() => setYoutubeEmbedExpanded((current) => !current)}
+          onCloseYoutubeEmbed={() => setYoutubeEmbedExpanded(false)}
           qualityFallbackMessage={qualityFallbackMessage}
           token={token}
         />
@@ -731,13 +845,18 @@ function AuthenticatedApp({
               query={discoverQuery}
               source={discoverSource}
               results={discoverResults}
+              albums={discoverAlbums}
+              artists={discoverArtists}
               isSearching={discoverLoading}
               isLoadingMore={discoverLoadingMore}
               hasMore={discoverHasMore}
               error={discoverError}
+              loadMoreError={discoverLoadMoreError}
               onQueryChange={setDiscoverQuery}
               onSourceChange={setDiscoverSource}
               onLoadMore={loadMoreDiscoverResults}
+              onAddToQueue={addToQueue}
+              libraryTracks={libraryTracks}
               activeTrack={activeTrack}
               isPlaying={isPlaying}
               favoriteIds={favoriteIds}
@@ -822,6 +941,8 @@ function AuthenticatedApp({
               token={token}
               activeTrack={activeTrack}
               isPlaying={isPlaying}
+              favoriteIds={favoriteIds}
+              onToggleFavorite={toggleFavorite}
               onSelectTrack={(trackId, queueTracks, shouldPlay) => {
                 if (Array.isArray(queueTracks) && queueTracks[0]?.album) {
                   syncAlbumToLibrary(queueTracks);
@@ -844,6 +965,10 @@ function AuthenticatedApp({
               onVolumeChange={setVolume}
               theme={theme}
               onThemeChange={setTheme}
+              reduceMotion={reduceMotion}
+              onReduceMotionChange={setReduceMotion}
+              compactDensity={compactDensity}
+              onCompactDensityChange={setCompactDensity}
               onLogout={handleLogout}
             />,
           )}

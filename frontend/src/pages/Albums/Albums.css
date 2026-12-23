@@ -278,12 +278,34 @@
   font-weight: 700;
 }
 
-.album-card-info span {
+.album-card-info span,
+.album-card-artist-link {
   margin-top: 5px;
 
   color: var(--text-secondary, #b4b4b4);
 
   font-size: 13px;
+}
+
+.album-card-artist-link {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.album-card-artist-link:hover,
+.album-card-artist-link:focus-visible {
+  color: var(--text, #fff);
+  text-decoration: underline;
+  outline: none;
 }
 
 .album-card-info small {
@@ -442,6 +464,23 @@
   color: var(--text-secondary, #bbb);
 
   font-size: 17px;
+}
+
+.album-artist-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.album-artist-link:hover,
+.album-artist-link:focus-visible {
+  color: var(--text, #fff);
+  text-decoration: underline;
+  outline: none;
 }
 
 .album-meta {
@@ -1081,7 +1120,116 @@
 ========================================================= */
 
 @media (prefers-reduced-motion: reduce) {
-  .albums-loader {
+  .albums-loader,
+  .album-skeleton-block,
+  .album-skeleton-line,
+  .album-skeleton-button {
     animation: none;
   }
+}
+
+/* =========================================================
+   ALBUM DETAIL LOADING SKELETON
+========================================================= */
+
+@keyframes album-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.album-skeleton-block,
+.album-skeleton-line,
+.album-skeleton-button {
+  background: linear-gradient(
+    90deg,
+    var(--surface-soft, rgba(255, 255, 255, 0.06)) 25%,
+    var(--surface-strong, rgba(255, 255, 255, 0.12)) 50%,
+    var(--surface-soft, rgba(255, 255, 255, 0.06)) 75%
+  );
+  background-size: 200% 100%;
+  animation: album-shimmer 1.4s ease-in-out infinite;
+  border-radius: 10px;
+}
+
+.album-skeleton-block {
+  aspect-ratio: 1;
+  width: 100%;
+  border-radius: 16px;
+}
+
+.album-skeleton-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.album-skeleton-line.is-eyebrow {
+  width: 84px;
+  height: 12px;
+}
+
+.album-skeleton-line.is-title {
+  width: min(340px, 78%);
+  height: 38px;
+}
+
+.album-skeleton-line.is-artist {
+  width: 180px;
+  height: 18px;
+}
+
+.album-skeleton-line.is-meta {
+  width: 140px;
+  height: 14px;
+}
+
+.album-skeleton-button {
+  width: 140px;
+  height: 44px;
+  border-radius: 999px;
+  margin-top: 6px;
+}
+
+.album-skeleton-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 24px;
+}
+
+.album-skeleton-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 56px;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--surface, rgba(255, 255, 255, 0.03));
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.06));
+}
+
+.album-skeleton-line.is-num {
+  width: 20px;
+  height: 14px;
+}
+
+.album-skeleton-line.is-row-title {
+  width: min(260px, 70%);
+  height: 16px;
+}
+
+.album-skeleton-line.is-row-dur {
+  width: 40px;
+  height: 14px;
+  justify-self: end;
+}
+
+.album-sync-note {
+  color: var(--muted, #aaa);
+  font-size: 12px;
+  font-weight: 500;
 }

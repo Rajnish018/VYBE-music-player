@@ -18,7 +18,7 @@ import { playlistsApi } from '../../api';
 import CoverImage from '../../components/CoverImage';
 import PageHeader from '../../components/PageHeader';
 import TrackList from '../../components/TrackList';
-import Icon from '../../components/Icons';
+import { useFeedback } from '../../components/FeedbackProvider';
 import { useAppStore } from '../../store/appStore';
 
 import './Playlists.css';
@@ -279,6 +279,7 @@ export default function PlaylistDetails({
 }) {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { confirm } = useFeedback();
 
   /* Zustand store */
 
@@ -601,9 +602,12 @@ export default function PlaylistDetails({
       return;
     }
 
-    const confirmed = window.confirm(
-      `Delete "${getPlaylistName(selectedPlaylist)}"? This cannot be undone.`,
-    );
+    const confirmed = await confirm({
+      title: 'Delete playlist?',
+      message: `Delete "${getPlaylistName(selectedPlaylist)}"? This cannot be undone.`,
+      confirmLabel: 'Delete',
+      danger: true,
+    });
 
     if (!confirmed) {
       return;

@@ -6,15 +6,26 @@ export function securityHeaders(
   next: NextFunction,
 ): void {
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Referrer-Policy', 'no-referrer');
-  // The API serves JSON and media, not executable documents. A restrictive
-  // policy protects accidental browser rendering of an API response while
-  // leaving audio/image responses and cross-origin API clients unaffected.
+
+  const isApiRoute =
+    req.path === '/api' ||
+    req.path.startsWith('/api/') ||
+    req.path.startsWith('/health') ||
+    req.path.startsWith('/uploads/');
+
   res.setHeader(
-    'Content-Security-Policy',
-    "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    'Referrer-Policy',
+    isApiRoute ? 'no-referrer' : 'strict-origin-when-cross-origin',
   );
+
+  if (isApiRoute) {
+    res.setHeader('X-Frame-Options', 'DENY');
+    // The API serves JSON and media, not executable documents.
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    );
+  }
 
   if (process.env.NODE_ENV === 'production' && req.secure) {
     res.setHeader(

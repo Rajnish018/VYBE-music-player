@@ -165,13 +165,15 @@ function UploadSongCard({ item, onEdit, onRemove, onUpload }) {
         </div>
 
         {busy && (
-          <div className="bulk-progress-track">
-            <span style={{ width: `${item.progress || 8}%` }} />
+          <div className="bulk-progress-track is-indeterminate" role="progressbar" aria-label="Uploading song">
+            <span />
           </div>
         )}
 
         {item.errors?.length > 0 && !uploaded && (
-          <p className="bulk-error-text">{item.errors[0]}</p>
+          <p className={`bulk-error-text ${item.uploadStatus === 'FAILED' ? 'is-failure' : ''}`} role="alert">
+            {item.errors[0]}
+          </p>
         )}
 
         <div className="bulk-song-actions">

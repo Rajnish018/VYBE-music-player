@@ -1,8 +1,11 @@
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Trash2, LoaderCircle, Radio } from 'lucide-react';
 import Icon from './Icons';
 import CoverImage from './CoverImage';
 import { formatTime } from '../utils/track';
+import { buildAlbumRoute, getAlbumArtistId, isGenericSingleAlbum } from '../utils/album';
+import { useFeedback } from './FeedbackProvider';
 
 function TrackList({
   tracks = [],
@@ -24,6 +27,8 @@ function TrackList({
   showSource = false,
   showReasons = false,
 }) {
+  const navigate = useNavigate();
+  const { showToast } = useFeedback();
   const [savingTrackId, setSavingTrackId] = useState(null);
   const [savedTrackIds, setSavedTrackIds] = useState(() => new Set());
   const [youtubeFavoriteTrackIds, setYoutubeFavoriteTrackIds] = useState(() => new Map());
@@ -39,35 +44,57 @@ function TrackList({
 
     // Search-only YouTube IDs are not database Track IDs. Save first so the
     // favorite points at the MEGA-backed library record shared by all clients.
-    if (track.source === 'youtube' && track.youtubeId) {
+    const isUnsavedYouTube =
+      track.source === 'youtube' &&
+      Boolean(track.youtubeId) &&
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        String(track.id || ''),
+      );
+    if (isUnsavedYouTube) {
       if (typeof onSaveYouTube !== 'function') return;
       const savedTrackId = youtubeFavoriteTrackIds.get(track.id);
       if (savedTrackId) {
-        await onToggleFavorite(savedTrackId);
         setYoutubeFavoriteTrackIds((current) => {
           const next = new Map(current);
           next.delete(track.id);
           return next;
         });
+        try {
+          await onToggleFavorite(savedTrackId, track);
+        } catch (error) {
+          setYoutubeFavoriteTrackIds((current) => new Map(current).set(track.id, savedTrackId));
+          showToast(error?.message || 'Unable to update favorite.', 'error');
+        }
         return;
       }
       setSavingTrackId(track.id);
       try {
-        const result = await onSaveYouTube(track.youtubeId);
+        const result = await onSaveYouTube(track.youtubeId, {
+          title: track.title,
+          artist: track.artist,
+          duration: track.duration,
+          thumbnailUrl: track.thumbnailUrl,
+        });
         if (result?.track?.id) {
-          await onToggleFavorite(result.track.id);
           setYoutubeFavoriteTrackIds((current) => new Map(current).set(track.id, result.track.id));
           setSavedTrackIds((current) => new Set(current).add(track.id));
+          await onToggleFavorite(result.track.id, result.track);
         }
       } catch (error) {
         console.error('[TrackList] YouTube favorite failed:', error);
+        showToast(error?.message || 'Unable to favorite this track.', 'error');
       } finally {
         setSavingTrackId(null);
       }
       return;
     }
 
-    onToggleFavorite(track.id);
+    try {
+      await onToggleFavorite(track.id, track);
+    } catch (error) {
+      console.error('[TrackList] Favorite failed:', error);
+      showToast(error?.message || 'Unable to update favorite.', 'error');
+    }
   };
 
   const handleRemoveTrack = (event, track) => {
@@ -79,7 +106,12 @@ function TrackList({
   const handleSaveToLibrary = async (event, track) => {
     event.stopPropagation();
     const trackId = track?.id;
-    const isYouTube = track?.source === 'youtube' && Boolean(track?.youtubeId);
+    const isYouTube =
+      track?.source === 'youtube' &&
+      Boolean(track?.youtubeId) &&
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        String(track?.id || ''),
+      );
 
     if (!trackId || savingTrackId === trackId || savedTrackIds.has(trackId)) return;
     if (isYouTube && typeof onSaveYouTube !== 'function') return;
@@ -87,7 +119,14 @@ function TrackList({
 
     setSavingTrackId(trackId);
     try {
-      if (isYouTube) await onSaveYouTube(track.youtubeId);
+      if (isYouTube) {
+        await onSaveYouTube(track.youtubeId, {
+          title: track.title,
+          artist: track.artist,
+          duration: track.duration,
+          thumbnailUrl: track.thumbnailUrl,
+        });
+      }
       else await onSaveToLibrary(trackId);
 
       setSavedTrackIds((current) => {
@@ -95,8 +134,10 @@ function TrackList({
         next.add(trackId);
         return next;
       });
+      showToast(isYouTube ? 'Saved to your library.' : 'Added to library.', 'success');
     } catch (error) {
       console.error('[TrackList] Save failed:', error);
+      showToast(error?.message || 'Unable to save track.', 'error');
     } finally {
       setSavingTrackId(null);
     }
@@ -108,7 +149,12 @@ function TrackList({
         const isActive = String(activeTrack?.id) === String(track?.id);
         const isCurrentlyPlaying = isActive && isPlaying;
         const canFavorite = track.playable !== false;
-        const isYouTube = track.source === 'youtube' && Boolean(track.youtubeId);
+        const isYouTube =
+          track.source === 'youtube' &&
+          Boolean(track.youtubeId) &&
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+            String(track.id || ''),
+          );
         const canSave = track.playable !== false && (
           isYouTube
             ? typeof onSaveYouTube === 'function'
@@ -120,24 +166,24 @@ function TrackList({
         const isRemoving = String(removingTrackId) === String(track.id);
 
         return (
-          <article
+          <div
             className={['track-row', isActive ? 'active' : '', isCurrentlyPlaying ? 'playing' : ''].filter(Boolean).join(' ')}
             key={`${track.id}-${index}`}
-            role="button"
-            tabIndex={0}
             onClick={() => handleSelectTrack(track.id)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault();
-                handleSelectTrack(track.id);
-              }
-            }}
           >
-            <span className="track-index" aria-hidden="true">
+            <button
+              type="button"
+              className="track-index track-play-trigger"
+              aria-label={`${isCurrentlyPlaying ? 'Playing' : 'Play'} ${track.title || 'track'}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                handleSelectTrack(track.id);
+              }}
+            >
               {isCurrentlyPlaying ? (
                 <span className="playing-bars"><i /><i /><i /></span>
               ) : String(index + 1).padStart(2, '0')}
-            </span>
+            </button>
 
             <div className="track-cover-wrap">
               <CoverImage className="track-cover" src={track.thumbnailUrl} token={token} />
@@ -150,7 +196,24 @@ function TrackList({
 
             <span className="track-meta">
               <strong title={track.title}>{track.title}</strong>
-              <small title={track.artist}>{track.artist}</small>
+              {track.artist && !isYouTube ? (
+                <small title={track.artist}>
+                  <button
+                    type="button"
+                    className="track-link-btn"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      const firstRel = Array.isArray(track.artists) ? track.artists[0]?.artist : null;
+                      const key = firstRel?.normalizedName || firstRel?.name || track.artist.split(',')[0].trim();
+                      if (key) navigate(`/artists/${encodeURIComponent(key)}`);
+                    }}
+                  >
+                    {track.artist}
+                  </button>
+                </small>
+              ) : (
+                <small title={track.artist}>{track.artist}</small>
+              )}
               {showSource && track.source ? (
                 <span className="track-source-badge">
                   {track.source === 'youtube' ? 'YouTube' : track.source}
@@ -163,9 +226,38 @@ function TrackList({
               ) : null}
             </span>
 
-            <span className="track-album" title={track.album || 'Single'}>
-              {track.album || 'Single'}
-            </span>
+            {track.album && !isGenericSingleAlbum(track.album) && !isYouTube ? (
+              <span className="track-album" title={track.album}>
+                <button
+                  type="button"
+                  className="track-link-btn"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    const explicitAlbumArtist = String(
+                      track.albumRecord?.albumArtist || track.albumArtist || '',
+                    ).trim();
+                    const resolvedAlbumId = track.albumId || track.albumRecord?.id || '';
+                    const artistId = explicitAlbumArtist
+                      ? (getAlbumArtistId(track) || track.artistId || (Array.isArray(track.artists) ? (track.artists[0]?.artistId || '') : ''))
+                      : '';
+                    navigate(buildAlbumRoute(track.album, artistId, resolvedAlbumId), {
+                      state: {
+                        albumId: resolvedAlbumId,
+                        albumArtist: explicitAlbumArtist,
+                        artistId,
+                        releaseYear: track.releaseYear || track.albumRecord?.releaseYear || null,
+                      },
+                    });
+                  }}
+                >
+                  {track.album}
+                </button>
+              </span>
+            ) : (
+              <span className="track-album" title={isGenericSingleAlbum(track.album) ? 'Single' : (track.album || 'Single')}>
+                {isGenericSingleAlbum(track.album) ? 'Single' : (track.album || 'Single')}
+              </span>
+            )}
 
             <span className="track-duration">{formatTime(track.duration)}</span>
 
@@ -190,8 +282,8 @@ function TrackList({
                   className={['track-action', 'save', isSaved ? 'active' : ''].filter(Boolean).join(' ')}
                   type="button"
                   disabled={isSaving || isSaved}
-                  aria-label={isSaved ? 'Saved to library' : isYouTube ? 'Save to MEGA' : 'Save to library'}
-                  title={isSaved ? 'Saved to library' : isYouTube ? 'Save to MEGA' : 'Save to library'}
+                  aria-label={isSaved ? 'Saved to library' : 'Save to library'}
+                  title={isSaved ? 'Saved to library' : 'Save to library'}
                   onClick={(event) => handleSaveToLibrary(event, track)}
                 >
                   <Icon name={isSaving ? 'loader' : 'download'} />
@@ -203,8 +295,8 @@ function TrackList({
                 className={['track-action', 'favorite', isFavorite ? 'active' : ''].filter(Boolean).join(' ')}
                   type="button"
                 disabled={isSaving}
-                aria-label={isFavorite ? 'Remove from favorites' : isYouTube ? 'Save to MEGA and add to favorites' : 'Add to favorites'}
-                title={isFavorite ? 'Remove from favorites' : isYouTube ? 'Save to MEGA and add to favorites' : 'Add to favorites'}
+                aria-label={isFavorite ? 'Remove from favorites' : isYouTube ? 'Save and add to favorites' : 'Add to favorites'}
+                title={isFavorite ? 'Remove from favorites' : isYouTube ? 'Save and add to favorites' : 'Add to favorites'}
                 onClick={(event) => handleToggleFavorite(event, track)}
                 >
                   <Icon name="heart" />
@@ -236,7 +328,7 @@ function TrackList({
                 </button>
               ) : null}
             </span>
-          </article>
+          </div>
         );
       })}
 

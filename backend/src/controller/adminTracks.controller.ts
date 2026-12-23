@@ -151,6 +151,149 @@
     }
   }
 
+  /** GET /api/admin/manage-songs — dedicated admin catalog API (mirrors Manage Artists). */
+  export async function getAdminManageSongs(req: Request, res: Response) {
+    try {
+      const pagination = parsePaginationQuery(req.query, {
+        defaultLimit: 20,
+        maximumLimit: 100,
+        defaultSortBy: 'createdAt',
+        sortFields: ['createdAt', 'title', 'artist', 'playCount'],
+      });
+      if (!pagination.valid) {
+        return res.status(400).json({
+          error: pagination.message,
+          code: 'INVALID_PAGINATION',
+        });
+      }
+
+      const rawSearch = typeof req.query.search === 'string'
+        ? req.query.search
+        : typeof req.query.q === 'string'
+          ? req.query.q
+          : '';
+      if (rawSearch.length > 200) {
+        return res.status(400).json({
+          error: 'Search query must be 200 characters or fewer.',
+          code: 'INVALID_SEARCH',
+        });
+      }
+      const search = rawSearch.trim();
+
+      const { limit, cursor, sortBy, sortOrder } = pagination.value;
+      const orderBy = sortBy === 'title'
+        ? [{ title: sortOrder }, { id: sortOrder }]
+        : sortBy === 'artist'
+          ? [{ artist: sortOrder }, { id: sortOrder }]
+          : sortBy === 'playCount'
+            ? [{ playCount: sortOrder }, { id: sortOrder }]
+            : [{ createdAt: sortOrder }, { id: sortOrder }];
+
+      const filterWhere: Prisma.TrackWhereInput = search
+        ? {
+            OR: [
+              { title: { contains: search, mode: 'insensitive' } },
+              { artist: { contains: search, mode: 'insensitive' } },
+              { album: { contains: search, mode: 'insensitive' } },
+              { albumArtist: { contains: search, mode: 'insensitive' } },
+              { movie: { contains: search, mode: 'insensitive' } },
+            ],
+          }
+        : {};
+
+      if (cursor) {
+        const cursorTrack = await prisma.track.findFirst({
+          where: { id: cursor, ...filterWhere },
+          select: { id: true },
+        });
+        if (!cursorTrack) {
+          return res.status(400).json({
+            error: 'cursor does not identify a track in this catalog.',
+            code: 'INVALID_CURSOR',
+          });
+        }
+      }
+
+      const [rows, total, filteredTotal] = await Promise.all([
+        prisma.track.findMany({
+          where: filterWhere,
+          orderBy,
+          take: limit + 1,
+          ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+          select: {
+            id: true,
+            title: true,
+            artist: true,
+            album: true,
+            albumArtist: true,
+            movie: true,
+            duration: true,
+            releaseYear: true,
+            explicit: true,
+            thumbnailUrl: true,
+            playCount: true,
+            createdAt: true,
+            updatedAt: true,
+            musicFiles: {
+              select: {
+                id: true,
+                megaNodeId: true,
+                fileName: true,
+                mimeType: true,
+                fileSize: true,
+                codec: true,
+                bitrate: true,
+              },
+            },
+            sources: {
+              select: {
+                id: true,
+                provider: true,
+                sourceId: true,
+                sourceUrl: true,
+              },
+            },
+            renditions: {
+              orderBy: { profile: 'asc' },
+              select: {
+                id: true,
+                profile: true,
+                version: true,
+                status: true,
+                bitrateKbps: true,
+                codec: true,
+                container: true,
+                sampleRate: true,
+                channels: true,
+                fileSize: true,
+                failureCode: true,
+                createdAt: true,
+                updatedAt: true,
+              },
+            },
+          },
+        }),
+        prisma.track.count(),
+        search ? prisma.track.count({ where: filterWhere }) : Promise.resolve<number | null>(null),
+      ]);
+
+      const hasMore = rows.length > limit;
+      const tracks = hasMore ? rows.slice(0, limit) : rows;
+      const effectiveFilteredTotal = search ? (filteredTotal ?? 0) : total;
+
+      return res.status(200).json({
+        tracks,
+        nextCursor: hasMore ? tracks[tracks.length - 1]?.id ?? null : null,
+        hasMore,
+        total,
+        filteredTotal: effectiveFilteredTotal,
+      });
+    } catch (error) {
+      console.error('Fetch admin manage songs error:', error);
+      return res.status(500).json({ error: 'Unable to fetch the songs catalog.' });
+    }
+  }
+
   /*
   |--------------------------------------------------------------------------
   | Filename helpers

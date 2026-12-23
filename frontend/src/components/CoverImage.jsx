@@ -92,7 +92,7 @@ function getImageCandidates(resolvedUrl) {
   return [...new Set(candidates)];
 }
 
-function CoverImage({ src, token, className = '' }) {
+function CoverImage({ src, token, className = '', fallback = null }) {
   const [imageUrl, setImageUrl] = useState('');
   const [failed, setFailed] = useState(false);
 
@@ -191,6 +191,9 @@ function CoverImage({ src, token, className = '' }) {
   }, [src, token]);
 
   if (failed || !imageUrl) {
+    if (fallback) {
+      return fallback;
+    }
     return (
       <span
         className={`cover-fallback ${className}`.trim()}

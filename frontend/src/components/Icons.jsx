@@ -172,6 +172,12 @@ download: (
     <path d="M12 15V3" />
   </>
 ),
+    youtube: (
+      <>
+        <rect x="2.5" y="5" width="19" height="14" rx="4" />
+        <path d="m10 9.2 5.2 2.8L10 14.8z" fill="currentColor" stroke="none" />
+      </>
+    ),
   };
 
   return (

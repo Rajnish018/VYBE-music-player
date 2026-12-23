@@ -1,6 +1,7 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useAppStore } from '../store/appStore';
+import { useFeedback } from '../components/FeedbackProvider';
 
 import {
   prepareBulkUploadItem,
@@ -45,6 +46,7 @@ export function useAdmin({
   refreshLibrary,
   logout,
 }) {
+  const { showToast } = useFeedback();
   const addTrack = useAppStore(
     (state) => state.addTrack
   );
@@ -57,6 +59,12 @@ export function useAdmin({
 
   const [uploadingAll, setUploadingAll] = useState(false);
 
+  const [uploadNotice, setUploadNotice] = useState(null);
+
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+
+  const noticeTimerRef = useRef(null);
+
   // Always hold the latest queue.
   const queueRef = useRef(queue);
 
@@ -64,6 +72,36 @@ export function useAdmin({
 
   // Prevent duplicate requests for the same queue item.
   const activeUploadsRef = useRef(new Set());
+
+  const showBannerNotice = useCallback((notice, autoClearMs = 0) => {
+    if (noticeTimerRef.current) {
+      window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+
+    setBannerDismissed(false);
+    setUploadNotice(notice);
+
+    if (autoClearMs > 0) {
+      noticeTimerRef.current = window.setTimeout(() => {
+        setUploadNotice(null);
+        noticeTimerRef.current = null;
+      }, autoClearMs);
+    }
+  }, []);
+
+  const dismissUploadBanner = useCallback(() => {
+    setBannerDismissed(true);
+    if (uploadNotice && uploadNotice.type !== 'loading') {
+      setUploadNotice(null);
+    }
+  }, [uploadNotice]);
+
+  useEffect(() => () => {
+    if (noticeTimerRef.current) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+  }, []);
 
   // ============================================================
   // UPDATE QUEUE ITEM
@@ -302,10 +340,25 @@ export function useAdmin({
 
       activeUploadsRef.current.add(id);
 
+      const displayTitle =
+        String(item.metadata?.title || item.file?.name || 'song').trim();
+
+      setBannerDismissed(false);
+      setUploadNotice({
+        type: 'loading',
+        title: `Uploading "${displayTitle}"…`,
+        detail: 'Running in the background. You can keep browsing.',
+      });
+
       patchItem(id, {
         uploadStatus: 'UPLOADING',
         progress: 0,
         errors: [],
+      });
+
+      showToast(`Uploading "${displayTitle}" in the background…`, {
+        type: 'info',
+        duration: 2800,
       });
 
       try {
@@ -339,6 +392,23 @@ export function useAdmin({
           uploadedTrack: result?.track || null,
         });
 
+        showToast(`"${displayTitle}" uploaded to your library.`, {
+          type: 'success',
+          duration: 3600,
+        });
+
+        const remainingActive = Math.max(0, activeUploadsRef.current.size - 1);
+        if (remainingActive === 0) {
+          showBannerNotice(
+            {
+              type: 'success',
+              title: `"${displayTitle}" uploaded`,
+              detail: 'The song is now available in your library.',
+            },
+            5000,
+          );
+        }
+
         console.log(
           '[BULK UPLOAD] Upload completed:',
           item.file.name
@@ -359,6 +429,17 @@ export function useAdmin({
             ],
           });
 
+          showBannerNotice({
+            type: 'error',
+            title: `Upload failed: "${displayTitle}"`,
+            detail: 'Your session has expired. Please sign in again.',
+          });
+
+          showToast(`Upload failed for "${displayTitle}": session expired.`, {
+            type: 'error',
+            duration: 6000,
+          });
+
           logout?.();
 
           return;
@@ -376,16 +457,38 @@ export function useAdmin({
             ],
           });
 
+          showToast(`"${displayTitle}" already exists in your library.`, {
+            type: 'warning',
+            duration: 4500,
+          });
+
+          showBannerNotice({
+            type: 'warning',
+            title: `Skipped duplicate: "${displayTitle}"`,
+            detail: 'This song already exists in your library.',
+          }, 7000);
+
           return;
         }
+
+        const failureMessage =
+          error?.message || 'Upload failed. Please try again.';
 
         patchItem(id, {
           uploadStatus: 'FAILED',
 
-          errors: [
-            error?.message ||
-              'Upload failed. Please try again.',
-          ],
+          errors: [failureMessage],
+        });
+
+        showToast(`Failed to upload "${displayTitle}": ${failureMessage}`, {
+          type: 'error',
+          duration: 6500,
+        });
+
+        showBannerNotice({
+          type: 'error',
+          title: `Upload failed: "${displayTitle}"`,
+          detail: failureMessage,
         });
       } finally {
         activeUploadsRef.current.delete(id);
@@ -397,6 +500,8 @@ export function useAdmin({
       refreshLibrary,
       logout,
       patchItem,
+      showToast,
+      showBannerNotice,
     ]
   );
 
@@ -464,7 +569,7 @@ export function useAdmin({
   // UPLOAD STATISTICS
   // ============================================================
 
-  const stats = {
+  const stats = useMemo(() => ({
     total: queue.length,
 
     detecting: queue.filter(
@@ -499,7 +604,32 @@ export function useAdmin({
     duplicate: queue.filter(
       (item) => item.uploadStatus === 'DUPLICATE'
     ).length,
-  };
+  }), [queue]);
+
+  const uploadBanner = useMemo(() => {
+    if (bannerDismissed) {
+      return null;
+    }
+
+    if (stats.uploading > 0) {
+      const activeNames = queue
+        .filter((item) => item.uploadStatus === 'UPLOADING')
+        .map((item) => item.metadata?.title || item.file?.name || 'song');
+      return {
+        type: 'loading',
+        title:
+          stats.uploading === 1
+            ? `Uploading "${activeNames[0]}"…`
+            : `Uploading ${stats.uploading} songs in the background…`,
+        detail:
+          stats.failed > 0
+            ? `${stats.uploaded} uploaded · ${stats.failed} failed so far`
+            : 'You can keep listening and browsing while uploads finish.',
+      };
+    }
+
+    return uploadNotice;
+  }, [bannerDismissed, stats.uploading, stats.uploaded, stats.failed, queue, uploadNotice]);
 
   // ============================================================
   // RETURN
@@ -509,6 +639,8 @@ export function useAdmin({
     queue,
     stats,
     uploadingAll,
+    uploadBanner,
+    dismissUploadBanner,
 
     handleAdminFiles,
 

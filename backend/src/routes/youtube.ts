@@ -22,6 +22,8 @@ import {
 
   invalidateYoutubeAudioCache,
 
+  isYoutubeEmbedPreferred,
+
   youtubeService,
 
 } from '../services/youtubeService';
@@ -43,6 +45,11 @@ import {
 import { megaService } from '../services/megaService';
 
 import { authenticate } from '../middleware/auth.middleware';
+import {
+  generatePlaybackTicket,
+  verifyToken,
+  verifyPlaybackTicket,
+} from '../utils/auth';
 
 
 
@@ -611,6 +618,33 @@ router.post(
 
 
 
+router.post(
+  '/youtube/playback-ticket',
+  authenticate,
+  (req: Request, res: ExpressResponse) => {
+    const rawId =
+      typeof req.body?.id === 'string'
+        ? req.body.id.trim()
+        : typeof req.query.id === 'string'
+          ? req.query.id.trim()
+          : '';
+    const videoId = rawId ? extractYouTubeVideoId(rawId) : null;
+    if (!videoId) {
+      return res.status(400).json({ error: 'Invalid YouTube video ID or URL' });
+    }
+    const ticket = generatePlaybackTicket({
+      userId: req.user!.id,
+      trackId: `yt:${videoId}`,
+    });
+    return res.status(200).json({
+      ticket,
+      videoId,
+      expiresIn: 600,
+      preferEmbed: isYoutubeEmbedPreferred(videoId),
+    });
+  },
+);
+
 router.get('/youtube/audio', async (req: Request, res: ExpressResponse) => {
   try {
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
@@ -630,6 +664,27 @@ router.get('/youtube/audio', async (req: Request, res: ExpressResponse) => {
     if (!videoId) {
       return res.status(400).json({
         error: 'Invalid YouTube video ID or URL',
+      });
+    }
+
+    // 1b. Require a valid track-scoped playback ticket or Bearer token.
+    const ticket =
+      typeof req.query.ticket === 'string' ? req.query.ticket.trim() : '';
+    const authHeader = req.header('authorization') || '';
+    const bearerToken = authHeader.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+    const validTicket = ticket ? verifyPlaybackTicket(ticket) : null;
+    const isTicketAuthorized = Boolean(
+      validTicket && validTicket.trackId === `yt:${videoId}`,
+    );
+    const isBearerAuthorized = Boolean(
+      bearerToken && verifyToken(bearerToken),
+    );
+    if (!isTicketAuthorized && !isBearerAuthorized) {
+      return res.status(401).json({
+        error: 'Playback authorization is required.',
+        code: 'UNAUTHORIZED_PLAYBACK',
       });
     }
 
@@ -991,11 +1046,6 @@ router.get('/youtube/audio', async (req: Request, res: ExpressResponse) => {
     readable.pipe(res);
 
   } catch (error: any) {
-    console.error(
-      '[YouTube Audio] Fatal error:',
-      error,
-    );
-
     // Do not attempt to send JSON after streaming has started.
     if (res.headersSent) {
       if (!res.destroyed) {
@@ -1006,6 +1056,7 @@ router.get('/youtube/audio', async (req: Request, res: ExpressResponse) => {
     }
 
     if (error instanceof YoutubeAvailabilityError) {
+      console.warn('[YouTube Audio] Video unavailable:', error.message);
       return res.status(error.statusCode).json({
         error: error.message,
         code:
@@ -1016,11 +1067,17 @@ router.get('/youtube/audio', async (req: Request, res: ExpressResponse) => {
     }
 
     if (error instanceof YouTubeStreamError) {
+      console.warn(`[YouTube Audio] ${error.code}:`, error.message);
       return res.status(error.statusCode).json({
         error: error.message,
         code: error.code,
       });
     }
+
+    console.error(
+      '[YouTube Audio] Fatal error:',
+      error,
+    );
 
     return res.status(500).json({
       error: 'Failed to stream YouTube audio',

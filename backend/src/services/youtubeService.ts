@@ -321,7 +321,7 @@ async function prepareYtDlpCookies(): Promise<{
 
     os.tmpdir(),
 
-    `vybe-ytdlp-cookies-${crypto.randomUUID()}.txt`,
+    `aura-ytdlp-cookies-${crypto.randomUUID()}.txt`,
 
   );
 
@@ -611,6 +611,52 @@ function sleep(ms: number): Promise<void> {
 
 let ytClient: Innertube | null = null;
 let ytDlpAvailable: boolean | null = null;
+const BOT_CHECK_COOLDOWN_MS = 10 * 60 * 1000;
+const BOT_CHECK_COOLDOWN_MAX = 200;
+const botCheckCooldownByVideo = new Map<string, number>();
+
+function hasYoutubeCookiesConfigured(): boolean {
+  return Boolean(
+    process.env.YOUTUBE_COOKIES?.trim() ||
+    process.env.YOUTUBE_COOKIES_BASE64?.trim(),
+  );
+}
+
+function setBotCheckCooldown(videoId: string): void {
+  if (!videoId) return;
+  if (botCheckCooldownByVideo.has(videoId)) {
+    botCheckCooldownByVideo.delete(videoId);
+  } else if (botCheckCooldownByVideo.size >= BOT_CHECK_COOLDOWN_MAX) {
+    const oldest = botCheckCooldownByVideo.keys().next().value;
+    if (oldest !== undefined) {
+      botCheckCooldownByVideo.delete(oldest);
+    }
+  }
+  botCheckCooldownByVideo.set(videoId, Date.now() + BOT_CHECK_COOLDOWN_MS);
+}
+
+function isVideoBotCheckCoolingDown(videoId: string): boolean {
+  const expiresAt = botCheckCooldownByVideo.get(videoId);
+  if (!expiresAt) return false;
+  if (expiresAt <= Date.now()) {
+    botCheckCooldownByVideo.delete(videoId);
+    return false;
+  }
+  return true;
+}
+
+export function isYoutubeEmbedPreferred(videoId?: string): boolean {
+  if (process.env.YOUTUBE_PREFER_EMBED === 'true') {
+    return true;
+  }
+  if (process.env.YOUTUBE_PREFER_EMBED === 'false') {
+    return false;
+  }
+  if (!getYoutubeProxy() && !hasYoutubeCookiesConfigured()) {
+    return true;
+  }
+  return Boolean(videoId && isVideoBotCheckCoolingDown(videoId));
+}
 
 
 
@@ -1517,27 +1563,70 @@ async function tryYoutubeiStream(
   try {
 
     const yt = await getYoutubeClient();
-    const clients = (process.env.YOUTUBE_PLAYER_CLIENT || 'IOS,ANDROID_VR,VISIONOS,WEB_EMBEDDED,TV_EMBEDDED,MWEB,WEB')
+    const configuredClients = (process.env.YOUTUBE_PLAYER_CLIENT || 'IOS,ANDROID_VR,VISIONOS,WEB_EMBEDDED,TV_EMBEDDED,MWEB,WEB')
       .split(',')
-      .map((client) => client.trim())
+      .map((client) => client.trim().toUpperCase())
       .filter(Boolean);
+    const clients = Array.from(new Set([...configuredClients, 'IOS', 'ANDROID_VR']));
     let info: any = null;
+    let fallbackInfo: any = null;
+    let botBlocked = false;
 
     for (const client of clients) {
       try {
         // Different YouTube clients expose different usable formats. The
         // library safely ignores the option on versions that do not support it.
         const candidate = await (yt as any).getBasicInfo(videoId, { client });
+        const status = String(candidate?.playability_status?.status || '').toUpperCase();
+        const reason = String(candidate?.playability_status?.reason || '');
+        if (
+          status === 'LOGIN_REQUIRED' &&
+          /bot|sign in/i.test(reason)
+        ) {
+          botBlocked = true;
+          if (!fallbackInfo && !getYoutubeProxy() && !hasYoutubeCookiesConfigured()) {
+            setBotCheckCooldown(videoId);
+            break;
+          }
+        }
         if (candidate?.streaming_data) {
-          info = candidate;
-          break;
+          if (!fallbackInfo) {
+            fallbackInfo = candidate;
+          }
+          const adaptive = Array.isArray(candidate.streaming_data.adaptive_formats)
+            ? candidate.streaming_data.adaptive_formats
+            : [];
+          const regular = Array.isArray(candidate.streaming_data.formats)
+            ? candidate.streaming_data.formats
+            : [];
+          const hasDirectUrl = [...adaptive, ...regular].some(
+            (fmt: any) => typeof fmt?.url === 'string' && fmt.url.startsWith('http'),
+          );
+          if (hasDirectUrl) {
+            info = candidate;
+            botCheckCooldownByVideo.delete(videoId);
+            break;
+          }
         }
       } catch (error: any) {
         console.warn(`[YouTube] ${client} player lookup failed:`, error?.message);
       }
     }
 
-    if (!info) return null;
+    if (!info) {
+      info = fallbackInfo;
+    }
+
+    if (!info) {
+      if (botBlocked) {
+        throw new YouTubeStreamError(
+          'YOUTUBE_BOT_CHECK',
+          422,
+          'YouTube requested bot verification for this video. Configure YOUTUBE_COOKIES or YOUTUBE_PROXY to stream it.',
+        );
+      }
+      return null;
+    }
 
 
 
@@ -1804,6 +1893,9 @@ async function tryYoutubeiStream(
     }
 
   } catch (error: any) {
+    if (error instanceof YouTubeStreamError) {
+      throw error;
+    }
 
     console.log(
 
@@ -1887,30 +1979,19 @@ async function checkYtDlp(): Promise<boolean> {
     return ytDlpAvailable;
 
   } catch (error: any) {
-
-    console.error(
-
-      '[YouTube] yt-dlp check failed:',
-
-      error?.message,
-
-    );
-
-
-
-    console.error(
-
-      '[YouTube] yt-dlp path:',
-
-      command,
-
-    );
-
-
+    if (error?.code === 'ENOENT') {
+      console.warn(
+        '[YouTube] Optional yt-dlp binary not installed; using youtubei.js only.',
+      );
+    } else {
+      console.warn(
+        '[YouTube] yt-dlp check failed:',
+        error?.message,
+      );
+    }
 
     ytDlpAvailable = false;
     return ytDlpAvailable;
-
   }
 
 }
@@ -2172,6 +2253,9 @@ function classifyYoutubeAvailabilityError(
 }
 
 function classifyYoutubeStreamError(error: unknown): YouTubeStreamError | null {
+  if (error instanceof YouTubeStreamError) {
+    return error;
+  }
   const message = error instanceof Error ? error.message : String(error ?? '');
   if (/login_required|sign in to confirm|not a bot|bot check|http error 403|forbidden/i.test(message)) {
     return new YouTubeStreamError(
@@ -2194,6 +2278,18 @@ export async function resolveYouTubeAudio(
 
   if (!cleanId) {
     throw new Error('Invalid YouTube video ID');
+  }
+
+  if (
+    !getYoutubeProxy() &&
+    !hasYoutubeCookiesConfigured() &&
+    (process.env.YOUTUBE_PREFER_EMBED === 'true' || isVideoBotCheckCoolingDown(cleanId))
+  ) {
+    throw new YouTubeStreamError(
+      'YOUTUBE_BOT_CHECK',
+      422,
+      'YouTube requested bot verification for this video. Use browser embed playback or configure YOUTUBE_COOKIES or YOUTUBE_PROXY.',
+    );
   }
 
   /*
@@ -2385,10 +2481,16 @@ export async function resolveYouTubeAudio(
       } catch (error: any) {
         availabilityError ??= classifyYoutubeAvailabilityError(error);
         streamError ??= classifyYoutubeStreamError(error);
-        console.warn(
-          `[YouTube] youtubei.js failed ${cleanId}:`,
-          error?.message,
-        );
+        if (streamError?.code === 'YOUTUBE_BOT_CHECK') {
+          console.log(
+            `[YouTube] ${cleanId} requires browser playback (bot check on server IP).`,
+          );
+        } else {
+          console.warn(
+            `[YouTube] youtubei.js failed ${cleanId}:`,
+            error?.message,
+          );
+        }
       }
     } else {
       console.log(
@@ -2460,24 +2562,20 @@ export async function resolveYouTubeAudio(
         const ytDlpAvailable =
           await checkYtDlp();
 
-        if (!ytDlpAvailable) {
-          throw new Error(
-            'yt-dlp is not available',
+        if (ytDlpAvailable) {
+          console.log(
+            `[YouTube] Trying yt-dlp default client ${cleanId}`,
+          );
+
+          resolved = await resolveWithYtDlp(
+            cleanId,
+            quality,
+          );
+
+          console.log(
+            `[YouTube] yt-dlp default SUCCESS ${cleanId}`,
           );
         }
-
-        console.log(
-          `[YouTube] Trying yt-dlp default client ${cleanId}`,
-        );
-
-        resolved = await resolveWithYtDlp(
-          cleanId,
-          quality,
-        );
-
-        console.log(
-          `[YouTube] yt-dlp default SUCCESS ${cleanId}`,
-        );
       } catch (error: any) {
         availabilityError ??= classifyYoutubeAvailabilityError(error);
         streamError ??= classifyYoutubeStreamError(error);
@@ -2566,452 +2664,400 @@ export async function resolveYouTubeAudio(
 
 
 
-export class YoutubeService {
+interface YoutubeSearchSession {
+  mode: 'innertube' | 'html';
+  response: any;
+  items: YoutubeSearchResult[];
+  seenIds: Set<string>;
+  hasMore: boolean;
+  htmlVariantIndex: number;
+  updatedAt: number;
+}
 
+const YOUTUBE_SEARCH_SESSION_TTL_MS = 5 * 60 * 1000;
+const YOUTUBE_SEARCH_SESSION_MAX_ENTRIES = 30;
+const YOUTUBE_SEARCH_MAX_CONTINUATIONS_PER_CALL = 3;
+const YOUTUBE_SEARCH_BLOCK_COOLDOWN_MS = 2 * 60 * 1000;
+const YOUTUBE_HTML_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const YOUTUBE_HTML_SEARCH_VARIANTS = [
+  'EgIQAQ==', // Videos
+  'CAMSAhAB', // Videos by view count
+  'CAISAhAB', // Videos by upload date
+  'EgIgAQ==', // HD Videos
+  'EgQQARgC', // Medium duration videos (4-20 min)
+  'EgQQARgB', // Short duration videos (<4 min)
+];
 
+const youtubeSearchSessions = new Map<string, YoutubeSearchSession>();
+let innertubeSearchBlockedUntil = 0;
 
-  /* =======================================================
+function isYoutubeSearchBlockedError(err: any): boolean {
+  const status = Number(err?.status_code || err?.status || 0);
+  if (status === 403 || status === 429) return true;
+  const msg = String(err?.message || '').toLowerCase();
+  const info = String(err?.info || '').toLowerCase();
+  return (
+    msg.includes('status code 403') ||
+    msg.includes('status code 429') ||
+    info.includes('<title>sorry')
+  );
+}
 
-     SEARCH VIDEOS
+function parseYoutubeDurationText(rawText: string): number {
+  const clean = String(rawText || '').trim();
+  if (!clean) return 0;
+  const parts = clean.split(':').map((p) => Number(p));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return 0;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return 0;
+}
 
-  ======================================================= */
+function extractTextRuns(node: any): string {
+  if (!node) return '';
+  if (typeof node === 'string') return node.trim();
+  if (typeof node.simpleText === 'string') return node.simpleText.trim();
+  if (Array.isArray(node.runs)) {
+    return node.runs.map((r: any) => String(r?.text || '')).join('').trim();
+  }
+  return '';
+}
 
-
-
-  async searchVideos(
-
-    query: string,
-
-    limit = 20,
-
-    page = 0,
-
-  ): Promise<YoutubeSearchResult[]> {
-
-    const cleanQuery =
-
-      query.trim();
-
-
-
-    if (!cleanQuery) {
-
-      return [];
-
+function pickBestVideoThumbnail(thumbnails: any, videoId: string): string {
+  if (Array.isArray(thumbnails) && thumbnails.length > 0) {
+    const sorted = [...thumbnails]
+      .filter((t) => typeof t?.url === 'string' && t.url.trim())
+      .sort((a, b) => (Number(b.width) || 0) - (Number(a.width) || 0));
+    if (sorted[0]?.url) {
+      return sorted[0].url;
     }
-
-
-
-    const yt =
-
-      await getYoutubeClient();
-
-
-
-    /*
-
-     * If user searches by a YouTube URL,
-
-     * return that exact video.
-
-     */
-
-    const videoId =
-
-      extractYouTubeVideoId(
-
-        cleanQuery,
-
-      );
-
-
-
-    if (videoId) {
-
-      try {
-
-        const metadata =
-
-          await this.getVideoMetadata(
-
-            videoId,
-
-          );
-
-
-
-        return [
-
-          {
-
-            id: videoId,
-
-
-
-            title:
-
-              metadata.title,
-
-
-
-            artist:
-
-              metadata.channelTitle,
-
-
-
-            album:
-
-              'YouTube',
-
-
-
-            thumbnailUrl:
-
-              metadata.thumbnailUrl,
-
-
-
-            duration:
-
-              metadata.duration,
-
-
-
-            sourceUrl:
-
-              youtubeWatchUrl(
-
-                videoId,
-
-              ),
-
-
-
-            /*
-
-             * IMPORTANT:
-
-             * Preserve YouTube identity
-
-             * for frontend playback.
-
-             */
-
-            source: 'youtube',
-
-
-
-            youtubeId: videoId,
-
-
-
-            /*
-
-             * Search results only identify the YouTube video.
-
-             * The backend audio resolver must validate an actual
-
-             * playable stream before playback is considered ready.
-
-             */
-
-            playable: false,
-
-          },
-
-        ];
-
-      } catch {
-
-        return [];
-
-      }
-
-    }
-
-
-
-    /*
-
-     * youtubei.js search.
-
-     *
-
-     * No YOUTUBE_API_KEY.
-
-     */
-
-    console.log(
-
-      '[YouTube] Searching:',
-
-      cleanQuery,
-
-    );
-
-
-
-    let searchResponse =
-
-      await yt.search(
-
-        cleanQuery,
-
-      );
-
-    // youtubei.js exposes a continuation on search feeds. Walk to the
-    // requested page server-side so the client only receives plain JSON.
-    for (let currentPage = 0; currentPage < page; currentPage++) {
-      if (!(searchResponse as any)?.has_continuation) {
-        return [];
-      }
-
-      searchResponse = await (searchResponse as any).getContinuation();
-    }
-
-
-
-    const results =
-
-      (searchResponse as any)
-
-        ?.results || [];
-
-
-
-    const output: YoutubeSearchResult[] =
-
-      [];
-
-
-
-    for (
-
-      const item of results
-
-    ) {
-
-      /*
-
-       * Search results can contain
-
-       * channels/playlists/etc.
-
-       *
-
-       * We only want videos.
-
-       */
-
-      const itemType =
-
-        item?.type;
-
-
-
-      const id =
-
-        typeof item?.id === 'string'
-
-          ? item.id
-
-          : null;
-
-
-
-      if (!id) {
-
-        continue;
-
-      }
-
-
-
-      /*
-
-       * VideoNode normally has type "Video".
-
-       */
-
-      if (
-
-        itemType &&
-
-        String(itemType)
-
-          .toLowerCase() !==
-
-        'video'
-
-      ) {
-
-        continue;
-
-      }
-
-
-
-      const title =
-
-        getText(
-
-          item?.title,
-
-        ).trim();
-
-
-
-      if (!title) {
-
-        continue;
-
-      }
-
-
+  }
+  return `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+}
+
+function extractVideosFromInitialData(
+  data: any,
+  seenIds: Set<string>,
+): YoutubeSearchResult[] {
+  const sections =
+    data?.contents?.twoColumnSearchResultsRenderer?.primaryContents
+      ?.sectionListRenderer?.contents || [];
+  const extracted: YoutubeSearchResult[] = [];
+
+  for (const section of sections) {
+    const items = section?.itemSectionRenderer?.contents || [];
+    for (const item of items) {
+      const video = item?.videoRenderer;
+      const id = typeof video?.videoId === 'string' ? video.videoId : null;
+      if (!id || seenIds.has(id)) continue;
+
+      const title = extractTextRuns(video?.title);
+      if (!title) continue;
 
       const artist =
+        extractTextRuns(video?.ownerText) ||
+        extractTextRuns(video?.longBylineText) ||
+        extractTextRuns(video?.shortBylineText) ||
+        'YouTube';
 
-        getAuthorName(item);
+      const durationText = extractTextRuns(video?.lengthText);
+      const isLiveBadge = Array.isArray(video?.badges)
+        ? video.badges.some((b: any) =>
+            String(b?.metadataBadgeRenderer?.label || '')
+              .toLowerCase()
+              .includes('live'),
+          )
+        : false;
+      const duration = isLiveBadge ? 0 : parseYoutubeDurationText(durationText);
 
-
-
-      const duration =
-
-        getDurationFromSearchItem(
-
-          item,
-
-        );
-
-
-
-      const thumbnailUrl =
-
-        getThumbnailFromSearchItem(
-
-          item,
-
-          id,
-
-        );
-
-
-
-      output.push({
-
+      seenIds.add(id);
+      extracted.push({
         id,
-
-
-
         title,
-
-
-
         artist,
-
-
-
-        album:
-
-          'YouTube',
-
-
-
-        thumbnailUrl,
-
-
-
+        album: 'YouTube',
+        thumbnailUrl: pickBestVideoThumbnail(video?.thumbnail?.thumbnails, id),
         duration,
-
-
-
-        sourceUrl:
-
-          youtubeWatchUrl(id),
-
-
-
-        /*
-
-         * IMPORTANT:
-
-         * Tell the frontend that this
-
-         * result belongs to YouTube.
-
-         */
-
+        sourceUrl: youtubeWatchUrl(id),
         source: 'youtube',
-
-
-
-        /*
-
-         * IMPORTANT:
-
-         * The YouTube video ID is required
-
-         * by PlayerContext to build:
-
-         *
-
-         * /api/share/youtube/audio?id=VIDEO_ID
-
-         */
-
         youtubeId: id,
-
-
-
-        /*
-
-         * Search results do not guarantee that an audio stream
-
-         * can currently be resolved. Playback is handled by the
-
-         * backend audio resolver when the user actually plays it.
-
-         */
-
         playable: false,
-
       });
+    }
+  }
 
+  return extracted;
+}
 
+async function fetchYoutubeHtmlSearchVariant(
+  query: string,
+  sp: string,
+  seenIds: Set<string>,
+): Promise<YoutubeSearchResult[]> {
+  const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=${encodeURIComponent(sp)}&hl=en&gl=US`;
+  const response = await fetch(url, {
+    headers: {
+      'User-Agent': YOUTUBE_HTML_USER_AGENT,
+      'Accept-Language': 'en-US,en;q=0.9',
+    },
+    signal: AbortSignal.timeout(15_000),
+  });
 
-      if (
+  if (!response.ok) {
+    throw new Error(`YouTube HTML search returned HTTP ${response.status}`);
+  }
 
-        output.length >=
+  const html = await response.text();
+  if (html.includes('<title>Sorry')) {
+    throw new Error('YouTube HTML search returned bot verification page');
+  }
 
-        Math.min(
+  const match = html.match(/var ytInitialData = (\{.+?\});<\/script>/s);
+  if (!match?.[1]) {
+    throw new Error('YouTube HTML search response missing ytInitialData');
+  }
 
-          Math.max(limit, 1),
+  const data = JSON.parse(match[1]);
+  return extractVideosFromInitialData(data, seenIds);
+}
 
-          25,
+function pruneYoutubeSearchSessions(now = Date.now()) {
+  for (const [key, session] of youtubeSearchSessions.entries()) {
+    if (now - session.updatedAt > YOUTUBE_SEARCH_SESSION_TTL_MS) {
+      youtubeSearchSessions.delete(key);
+    }
+  }
+  while (youtubeSearchSessions.size >= YOUTUBE_SEARCH_SESSION_MAX_ENTRIES) {
+    const oldestKey = youtubeSearchSessions.keys().next().value;
+    if (!oldestKey) break;
+    youtubeSearchSessions.delete(oldestKey);
+  }
+}
 
-        )
+function extractVideosFromSearchResponse(
+  searchResponse: any,
+  seenIds: Set<string>,
+): YoutubeSearchResult[] {
+  const results = Array.isArray(searchResponse?.results)
+    ? searchResponse.results
+    : [];
+  const extracted: YoutubeSearchResult[] = [];
 
-      ) {
-
-        break;
-
-      }
-
+  for (const item of results) {
+    const itemType = item?.type;
+    const id = typeof item?.id === 'string' ? item.id : null;
+    if (!id || seenIds.has(id)) {
+      continue;
+    }
+    if (itemType && String(itemType).toLowerCase() !== 'video') {
+      continue;
+    }
+    const title = getText(item?.title).trim();
+    if (!title) {
+      continue;
     }
 
+    seenIds.add(id);
+    extracted.push({
+      id,
+      title,
+      artist: getAuthorName(item),
+      album: 'YouTube',
+      thumbnailUrl: getThumbnailFromSearchItem(item, id),
+      duration: getDurationFromSearchItem(item),
+      sourceUrl: youtubeWatchUrl(id),
+      source: 'youtube',
+      youtubeId: id,
+      playable: false,
+    });
+  }
 
+  return extracted;
+}
+
+export class YoutubeService {
+  /* =======================================================
+     SEARCH VIDEOS
+  ======================================================= */
+
+  async searchVideos(
+    query: string,
+    limit = 20,
+    page = 0,
+  ): Promise<YoutubeSearchResult[]> {
+    const cleanQuery = query.trim();
+    if (!cleanQuery) {
+      return [];
+    }
+
+    /*
+     * If user searches by a YouTube URL, return that exact video.
+     */
+    const videoId = extractYouTubeVideoId(cleanQuery);
+    if (videoId) {
+      try {
+        const metadata = await this.getVideoMetadata(videoId);
+        return [
+          {
+            id: videoId,
+            title: metadata.title,
+            artist: metadata.channelTitle,
+            album: 'YouTube',
+            thumbnailUrl: metadata.thumbnailUrl,
+            duration: metadata.duration,
+            sourceUrl: youtubeWatchUrl(videoId),
+            source: 'youtube',
+            youtubeId: videoId,
+            playable: false,
+          },
+        ];
+      } catch {
+        return [];
+      }
+    }
+
+    const pageSize = Math.min(Math.max(limit, 1), 25);
+    const safePage = Math.max(0, Math.floor(Number(page) || 0));
+    const cacheKey = cleanQuery.toLowerCase();
+    const now = Date.now();
+    const startIndex = safePage * pageSize;
+    const targetCount = startIndex + pageSize;
+    const innertubeBlocked = innertubeSearchBlockedUntil > now;
+
+    let session = youtubeSearchSessions.get(cacheKey);
+
+    if (
+      !session ||
+      now - session.updatedAt > YOUTUBE_SEARCH_SESSION_TTL_MS ||
+      (safePage === 0 && session.items.length === 0)
+    ) {
+      session = undefined;
+      pruneYoutubeSearchSessions(now);
+      const seenIds = new Set<string>();
+
+      if (!innertubeBlocked) {
+        try {
+          console.log('[YouTube] Searching:', cleanQuery);
+          const yt = await getYoutubeClient();
+          const initialResponse = await yt.search(cleanQuery);
+          const initialItems = extractVideosFromSearchResponse(initialResponse, seenIds);
+
+          session = {
+            mode: 'innertube',
+            response: initialResponse,
+            items: initialItems,
+            seenIds,
+            hasMore: Boolean((initialResponse as any)?.has_continuation),
+            htmlVariantIndex: 0,
+            updatedAt: now,
+          };
+          youtubeSearchSessions.set(cacheKey, session);
+        } catch (err: any) {
+          if (isYoutubeSearchBlockedError(err)) {
+            innertubeSearchBlockedUntil = Date.now() + YOUTUBE_SEARCH_BLOCK_COOLDOWN_MS;
+            console.warn(
+              '[YouTube] Innertube search blocked (403/429); switching to HTML results fallback.',
+            );
+          } else {
+            console.warn(
+              '[YouTube] Innertube search failed; trying HTML results fallback:',
+              err?.message || err,
+            );
+          }
+        }
+      }
+
+      if (!session) {
+        const htmlItems = await fetchYoutubeHtmlSearchVariant(
+          cleanQuery,
+          YOUTUBE_HTML_SEARCH_VARIANTS[0],
+          seenIds,
+        );
+        session = {
+          mode: 'html',
+          response: null,
+          items: htmlItems,
+          seenIds,
+          hasMore: YOUTUBE_HTML_SEARCH_VARIANTS.length > 1,
+          htmlVariantIndex: 1,
+          updatedAt: now,
+        };
+        youtubeSearchSessions.set(cacheKey, session);
+      }
+    } else {
+      session.updatedAt = now;
+      youtubeSearchSessions.delete(cacheKey);
+      youtubeSearchSessions.set(cacheKey, session);
+    }
+
+    let continuationsFetched = 0;
+    while (
+      session.items.length < targetCount &&
+      session.hasMore &&
+      continuationsFetched < YOUTUBE_SEARCH_MAX_CONTINUATIONS_PER_CALL
+    ) {
+      continuationsFetched += 1;
+
+      if (session.mode === 'innertube') {
+        try {
+          const nextResponse = await (session.response as any).getContinuation();
+          const nextItems = extractVideosFromSearchResponse(nextResponse, session.seenIds);
+          session.response = nextResponse;
+          session.items.push(...nextItems);
+          session.hasMore = Boolean((nextResponse as any)?.has_continuation);
+          session.updatedAt = Date.now();
+          if (nextItems.length === 0 && !session.hasMore) {
+            break;
+          }
+          continue;
+        } catch (err: any) {
+          if (isYoutubeSearchBlockedError(err)) {
+            innertubeSearchBlockedUntil = Date.now() + YOUTUBE_SEARCH_BLOCK_COOLDOWN_MS;
+            console.warn(
+              '[YouTube] Innertube continuation blocked (403/429); switching session to HTML fallback.',
+            );
+            session.mode = 'html';
+            session.response = null;
+            session.hasMore = session.htmlVariantIndex < YOUTUBE_HTML_SEARCH_VARIANTS.length;
+            continue;
+          }
+          console.warn('[YouTube] Continuation failed:', err?.message || err);
+          session.hasMore = false;
+          break;
+        }
+      }
+
+      if (session.htmlVariantIndex >= YOUTUBE_HTML_SEARCH_VARIANTS.length) {
+        session.hasMore = false;
+        break;
+      }
+
+      try {
+        const sp = YOUTUBE_HTML_SEARCH_VARIANTS[session.htmlVariantIndex];
+        session.htmlVariantIndex += 1;
+        const nextItems = await fetchYoutubeHtmlSearchVariant(
+          cleanQuery,
+          sp,
+          session.seenIds,
+        );
+        session.items.push(...nextItems);
+        session.hasMore = session.htmlVariantIndex < YOUTUBE_HTML_SEARCH_VARIANTS.length;
+        session.updatedAt = Date.now();
+      } catch (err: any) {
+        console.warn('[YouTube] HTML fallback variant failed:', err?.message || err);
+        session.hasMore = false;
+        break;
+      }
+    }
+
+    const output = session.items.slice(startIndex, targetCount);
 
     console.log(
-
-      `[YouTube] Search returned ${output.length} videos`,
-
+      `[YouTube] Search "${cleanQuery}" (${session.mode}) page=${safePage} returned ${output.length} videos (cached=${session.items.length}, hasMore=${session.hasMore})`,
     );
 
-
-
     return output;
-
   }
 
 
@@ -3090,116 +3136,98 @@ export class YoutubeService {
 
 
 
-    const title =
-
+    let title =
       getText(
-
         basicInfo?.basic_info?.title,
+      ).trim();
 
-      ).trim() ||
-
-      'Untitled video';
-
-
-
-    const channelTitle =
-
+    let channelTitle =
       getText(
-
         basicInfo?.basic_info
-
           ?.author,
-
-      ).trim() ||
-
-      'Unknown artist';
-
-
+      ).trim();
 
     let duration =
-
       normalizeDuration(
-
         basicInfo?.basic_info
-
           ?.duration,
-
       );
-
-
 
     /*
-
      * Some youtubei.js versions
-
      * expose duration differently.
-
      */
-
     if (!duration) {
-
       duration =
-
         normalizeDuration(
-
           basicInfo?.basic_info
-
             ?.length_seconds,
-
         );
-
     }
-
-
 
     if (!duration) {
-
       duration =
-
         normalizeDuration(
-
           basicInfo?.basic_info
-
             ?.duration_seconds,
-
         );
-
     }
 
-
-
-    const thumbnailUrl =
-
+    let thumbnailUrl =
       getThumbnailFromInfo(
-
         basicInfo,
-
         cleanId,
-
       );
 
+    const needsOEmbed =
+      !title ||
+      title === 'Untitled video' ||
+      !channelTitle ||
+      channelTitle === 'Unknown artist' ||
+      !thumbnailUrl;
 
+    if (needsOEmbed) {
+      try {
+        const oembedResponse = await fetch(
+          `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${cleanId}`)}&format=json`,
+          {
+            headers: {
+              Accept: 'application/json',
+            },
+            signal: AbortSignal.timeout(6000),
+          },
+        );
+        if (oembedResponse.ok) {
+          const oembed = (await oembedResponse.json()) as {
+            title?: string;
+            author_name?: string;
+            thumbnail_url?: string;
+          };
+          if ((!title || title === 'Untitled video') && typeof oembed.title === 'string' && oembed.title.trim()) {
+            title = oembed.title.trim();
+          }
+          if ((!channelTitle || channelTitle === 'Unknown artist') && typeof oembed.author_name === 'string' && oembed.author_name.trim()) {
+            channelTitle = oembed.author_name.trim();
+          }
+          if (!thumbnailUrl && typeof oembed.thumbnail_url === 'string' && oembed.thumbnail_url.startsWith('https://')) {
+            thumbnailUrl = oembed.thumbnail_url.trim();
+          }
+        }
+      } catch (oembedError: any) {
+        console.warn('[YouTube] oEmbed metadata fallback failed:', oembedError?.message);
+      }
+    }
+
+    if (!thumbnailUrl) {
+      thumbnailUrl = `https://i.ytimg.com/vi/${cleanId}/hqdefault.jpg`;
+    }
 
     return {
-
       videoId: cleanId,
-
-
-
-      title,
-
-
-
-      channelTitle,
-
-
-
+      title: title || 'Untitled video',
+      channelTitle: channelTitle || 'Unknown artist',
       thumbnailUrl,
-
-
-
       duration,
-
     };
 
   }

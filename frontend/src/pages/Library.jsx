@@ -16,9 +16,8 @@ import {
   RefreshCw,
 } from 'lucide-react';
 
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 
-import Icon from '../components/Icons';
 import CoverImage from '../components/CoverImage';
 import TrackList from '../components/TrackList';
 import PageHeader from '../components/PageHeader';

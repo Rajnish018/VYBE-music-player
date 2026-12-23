@@ -1,8 +1,12 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import Icon from '../components/Icons';
 import CoverImage from '../components/CoverImage';
+import ArtistAvatar from '../components/ArtistAvatar';
 import TrackList from '../components/TrackList';
+import { useFeedback } from '../components/FeedbackProvider';
 import { formatTime } from '../utils/track';
+import { buildAlbumRoute } from '../utils/album';
 import { useAppStore } from '../store/appStore';
 
 const SUGGESTED_SEARCHES = {
@@ -12,27 +16,96 @@ const SUGGESTED_SEARCHES = {
 
 function YoutubeThumbnailGrid({
   results,
+  libraryTracks = [],
+  activeTrack,
+  isPlaying,
   onSelectTrack,
+  onAddToQueue,
+  onSaveYouTube,
   token,
   hasMore,
   isLoadingMore,
+  loadMoreError,
   onLoadMore,
 }) {
   const sentinelRef = useRef(null);
+  const { showToast } = useFeedback();
+  const [savingId, setSavingId] = useState('');
+  const [savedIds, setSavedIds] = useState(() => new Set());
+  const [queuedIds, setQueuedIds] = useState(() => new Set());
+
+  const persistedYoutubeIds = useMemo(() => {
+    const ids = new Set();
+    for (const item of Array.isArray(libraryTracks) ? libraryTracks : []) {
+      const ytId = item?.youtubeId || item?.youtubeVideoId;
+      if (ytId) ids.add(String(ytId));
+      const sourceUrl = String(item?.sourceUrl || '');
+      const match = sourceUrl.match(/[?&]v=([^&#]+)/i) || sourceUrl.match(/youtu\.be\/([^?#]+)/i);
+      if (match?.[1]) ids.add(match[1]);
+    }
+    return ids;
+  }, [libraryTracks]);
 
   useEffect(() => {
     const sentinel = sentinelRef.current;
-    if (!sentinel || !hasMore || isLoadingMore || !onLoadMore) return undefined;
+    if (!sentinel || !hasMore || isLoadingMore || loadMoreError || !onLoadMore) {
+      return undefined;
+    }
 
+    const scrollRoot = sentinel.closest('.content, main') || null;
     const observer = new IntersectionObserver(
       ([entry]) => {
         if (entry.isIntersecting) onLoadMore();
       },
-      { rootMargin: '360px 0px' },
+      { root: scrollRoot, rootMargin: '420px 0px' },
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [hasMore, isLoadingMore, onLoadMore]);
+  }, [hasMore, isLoadingMore, loadMoreError, onLoadMore, results.length]);
+
+  const handleSave = async (event, track) => {
+    event.stopPropagation();
+    const ytId = String(track?.youtubeId || track?.id || '');
+    if (
+      !ytId ||
+      typeof onSaveYouTube !== 'function' ||
+      savingId === ytId ||
+      savedIds.has(ytId) ||
+      persistedYoutubeIds.has(ytId)
+    ) {
+      return;
+    }
+    setSavingId(ytId);
+    try {
+      await onSaveYouTube(ytId, {
+        title: track.title,
+        artist: track.artist,
+        duration: track.duration,
+        thumbnailUrl: track.thumbnailUrl,
+      });
+      setSavedIds((current) => new Set(current).add(ytId));
+      showToast(`Saved "${track.title || 'track'}" to your library.`, 'success');
+    } catch (err) {
+      showToast(err?.message || 'Unable to save YouTube track.', 'error');
+    } finally {
+      setSavingId('');
+    }
+  };
+
+  const handleAddToQueue = (event, track) => {
+    event.stopPropagation();
+    if (typeof onAddToQueue !== 'function') return;
+    const result = onAddToQueue(track);
+    const id = String(track?.id || '');
+    if (id) {
+      setQueuedIds((current) => new Set(current).add(id));
+    }
+    if (result?.alreadyQueued) {
+      showToast(`"${track.title || 'Track'}" is already in your queue.`, 'info');
+    } else if (result?.added) {
+      showToast(`Added "${track.title || 'track'}" to queue.`, 'success');
+    }
+  };
 
   if (!results.length) {
     return (
@@ -45,37 +118,223 @@ function YoutubeThumbnailGrid({
 
   return (
     <section className="youtube-thumbnail-grid" aria-label="YouTube results">
-      {results.map((track, index) => (
-        <button
-          key={`${track.id}-${index}`}
-          type="button"
-          className="youtube-thumbnail-card"
-          onClick={() => onSelectTrack(track.id, results, true)}
-          title={`Play ${track.title || 'track'}`}
-        >
-          <span className="youtube-thumbnail-image">
-            <CoverImage src={track.thumbnailUrl} token={token} />
-            {track.duration ? (
-              <span className="youtube-thumbnail-duration">
-                {formatTime(track.duration)}
+      {results.map((track, index) => {
+        const ytId = String(track?.youtubeId || track?.id || '');
+        const isActive = Boolean(
+          activeTrack?.id && String(activeTrack.id) === String(track.id),
+        );
+        const isLive = Number(track.duration) === 0;
+        const isSaving = savingId === ytId;
+        const isSaved = savedIds.has(ytId) || persistedYoutubeIds.has(ytId);
+        const isQueued = queuedIds.has(String(track.id));
+
+        return (
+          <div
+            key={`${track.id}-${index}`}
+            className={`youtube-thumbnail-card ${isActive ? 'active' : ''}`}
+          >
+            <button
+              type="button"
+              className="youtube-thumbnail-image youtube-thumbnail-play-btn"
+              onClick={() => onSelectTrack(track.id, results, true)}
+              title={`Play ${track.title || 'track'}`}
+              aria-label={`Play ${track.title || 'track'}`}
+            >
+              <CoverImage src={track.thumbnailUrl} token={token} />
+              {isLive ? (
+                <span className="youtube-thumbnail-duration youtube-thumbnail-live">
+                  LIVE
+                </span>
+              ) : track.duration ? (
+                <span className="youtube-thumbnail-duration">
+                  {formatTime(track.duration)}
+                </span>
+              ) : null}
+              <span className="youtube-thumbnail-play" aria-hidden="true">
+                <Icon name={isActive && isPlaying ? 'pause' : 'play'} />
               </span>
-            ) : null}
-            <span className="youtube-thumbnail-play" aria-hidden="true">
-              <Icon name="play" />
-            </span>
-          </span>
-          <span className="youtube-thumbnail-copy">
-            <strong>{track.title || 'Untitled track'}</strong>
-            <small>{track.artist || 'Unknown artist'}</small>
-          </span>
-        </button>
-      ))}
+            </button>
+            <div className="youtube-thumbnail-meta-row">
+              <button
+                type="button"
+                className="youtube-thumbnail-copy"
+                onClick={() => onSelectTrack(track.id, results, true)}
+              >
+                <strong>{track.title || 'Untitled track'}</strong>
+                <small>{track.artist || 'Unknown artist'}</small>
+              </button>
+              <div className="youtube-card-actions">
+                {typeof onAddToQueue === 'function' ? (
+                  <button
+                    type="button"
+                    className={`youtube-card-save ${isQueued ? 'saved' : ''}`}
+                    onClick={(event) => handleAddToQueue(event, track)}
+                    aria-label={`Add ${track.title || 'track'} to queue`}
+                    title={isQueued ? 'Added to queue' : 'Add to queue'}
+                  >
+                    <Icon name={isQueued ? 'check' : 'plus'} />
+                  </button>
+                ) : null}
+                {typeof onSaveYouTube === 'function' ? (
+                  <button
+                    type="button"
+                    className={`youtube-card-save ${isSaved ? 'saved' : ''}`}
+                    disabled={isSaving || isSaved}
+                    onClick={(event) => handleSave(event, track)}
+                    aria-label={isSaved ? 'Saved to library' : `Save ${track.title || 'track'} to library`}
+                    title={isSaved ? 'Saved to library' : 'Save to library'}
+                  >
+                    <Icon name={isSaving ? 'loader' : isSaved ? 'check' : 'download'} />
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </div>
+        );
+      })}
       {hasMore ? (
         <div ref={sentinelRef} className="youtube-load-more" aria-live="polite">
-          {isLoadingMore ? 'Loading more videos…' : 'Scroll for more videos'}
+          {loadMoreError ? (
+            <div className="youtube-load-more-error" role="alert">
+              <span>{loadMoreError}</span>
+              <button
+                type="button"
+                className="youtube-load-more-btn"
+                onClick={() => onLoadMore?.()}
+              >
+                Retry
+              </button>
+            </div>
+          ) : isLoadingMore ? (
+            <span className="youtube-load-more-status">
+              <Icon name="loader" />
+              Loading more videos…
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="youtube-load-more-btn"
+              onClick={() => onLoadMore?.()}
+            >
+              Load more videos
+            </button>
+          )}
         </div>
+      ) : results.length > 0 ? (
+        <p className="youtube-end-message">You’ve reached the end of the results.</p>
       ) : null}
     </section>
+  );
+}
+
+function formatAlbumTypeLabel(type) {
+  const raw = String(type || '').toUpperCase();
+  if (raw === 'SINGLE') return 'Single';
+  if (raw === 'EP') return 'EP';
+  if (raw === 'COMPILATION') return 'Compilation';
+  return 'Album';
+}
+
+function DiscoverCatalogMatches({ artists = [], albums = [], token, compact = false }) {
+  const navigate = useNavigate();
+  if (!artists.length && !albums.length) return null;
+
+  const openAlbum = (album) => {
+    const explicitArtist = album?.albumArtist && album.albumArtist !== 'Various Artists' ? album.albumArtist : '';
+    navigate(buildAlbumRoute(album.name, '', album.id), {
+      state: {
+        albumId: album.id,
+        albumArtist: explicitArtist,
+        releaseYear: album.releaseYear || null,
+      },
+    });
+  };
+
+  const openArtist = (artist) => {
+    const key = artist.normalizedName || artist.name;
+    navigate(`/artists/${encodeURIComponent(key)}`, { state: { artist } });
+  };
+
+  return (
+    <div className={compact ? 'discover-catalog-strip' : 'discover-meta-sections'}>
+      {compact ? (
+        <p className="discover-meta-kicker">Matching artists &amp; albums in your catalog</p>
+      ) : null}
+
+      {artists.length > 0 ? (
+        <section className="discover-meta-section" aria-label="Matching artists">
+          {!compact ? <h3 className="discover-meta-title">Artists</h3> : null}
+          <div className={compact ? 'discover-compact-row' : 'discover-meta-grid'}>
+            {artists.map((artist) => (
+              <button
+                type="button"
+                key={artist.id}
+                className={compact ? 'discover-compact-chip' : 'discover-meta-card discover-artist-card'}
+                onClick={() => openArtist(artist)}
+              >
+                <ArtistAvatar
+                  name={artist.name}
+                  src={artist.coverUrl}
+                  token={token}
+                  className={compact ? 'discover-compact-avatar is-round' : 'discover-meta-avatar is-round'}
+                  shape="circle"
+                />
+                {compact ? (
+                  <span className="discover-compact-text">
+                    <strong>{artist.name}</strong>
+                    <small>Artist</small>
+                  </span>
+                ) : (
+                  <>
+                    <strong title={artist.name}>{artist.name}</strong>
+                    <span>Artist</span>
+                  </>
+                )}
+              </button>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {albums.length > 0 ? (
+        <section className="discover-meta-section" aria-label="Matching albums">
+          {!compact ? <h3 className="discover-meta-title">Albums</h3> : null}
+          <div className={compact ? 'discover-compact-row' : 'discover-meta-grid'}>
+            {albums.map((album) => {
+              const count = Number(album?._count?.tracks || 0);
+              return (
+                <button
+                  type="button"
+                  key={album.id}
+                  className={compact ? 'discover-compact-chip' : 'discover-meta-card'}
+                  onClick={() => openAlbum(album)}
+                >
+                  <div className={compact ? 'discover-compact-avatar' : 'discover-meta-cover'}>
+                    <CoverImage src={album.thumbnailUrl} token={token} />
+                  </div>
+                  {compact ? (
+                    <span className="discover-compact-text">
+                      <strong>{album.name}</strong>
+                      <small>{formatAlbumTypeLabel(album.type)}{count ? ` · ${count} ${count === 1 ? 'song' : 'songs'}` : ''}</small>
+                    </span>
+                  ) : (
+                    <>
+                      <strong title={album.name}>{album.name}</strong>
+                      <span title={album.albumArtist}>{album.albumArtist || 'Unknown artist'}</span>
+                      <span className="discover-meta-sub">
+                        {formatAlbumTypeLabel(album.type)}
+                        {album.releaseYear ? ` · ${album.releaseYear}` : ''}
+                        {count ? ` · ${count} ${count === 1 ? 'song' : 'songs'}` : ''}
+                      </span>
+                    </>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
+    </div>
   );
 }
 
@@ -83,6 +342,8 @@ function Discover({
   query,
   source,
   results,
+  albums = [],
+  artists = [],
   isSearching,
   error,
   onQueryChange,
@@ -92,12 +353,15 @@ function Discover({
   isPlaying,
   favoriteIds,
   onSelectTrack,
+  onAddToQueue,
   onToggleFavorite,
   onSaveToLibrary,
   onSaveYouTube,
+  libraryTracks = [],
   token,
   hasMore,
   isLoadingMore,
+  loadMoreError,
   onLoadMore,
 }) {
   const inputRef = useRef(null);
@@ -105,6 +369,10 @@ function Discover({
   const trimmedQuery = query.trim();
   const hasQuery = trimmedQuery.length > 0;
   const isYoutubeFeed = isYoutube && !hasQuery;
+  const safeAlbums = Array.isArray(albums) ? albums : [];
+  const safeArtists = Array.isArray(artists) ? artists : [];
+  const hasCatalogMeta = hasQuery && (safeAlbums.length > 0 || safeArtists.length > 0);
+  const hasAnyLibraryMatch = results.length > 0 || safeAlbums.length > 0 || safeArtists.length > 0;
   const recommendationCache = useAppStore((state) => state.recommendations);
   const loadDiscoveryRecommendations = useAppStore((state) => state.loadDiscoveryRecommendations);
   const discoveryTracks = Array.isArray(recommendationCache?.discoveryTracks)
@@ -116,6 +384,26 @@ function Discover({
       void loadDiscoveryRecommendations().catch(() => {});
     }
   }, [token, isYoutube, hasQuery, loadDiscoveryRecommendations, recommendationCache.discoveryLoadedAt]);
+
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      inputRef.current?.focus();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const handleClearQuery = () => {
     onQueryChange('');
@@ -231,7 +519,7 @@ function Discover({
         </div>
       ) : null}
 
-      {hasQuery || isSearching || results.length > 0 ? (
+      {hasQuery || isSearching || results.length > 0 || hasCatalogMeta ? (
         <section
           className={
             isSearching
@@ -254,8 +542,14 @@ function Discover({
             {!isSearching ? (
               <p>
                 {isYoutubeFeed
-                  ? 'Fresh music videos ready to play or save'
-                  : `${results.length} ${results.length === 1 ? 'track' : 'tracks'} found`}
+                  ? `${results.length} fresh music videos ready to play or save`
+                  : isYoutube
+                    ? `${results.length} ${results.length === 1 ? 'video' : 'videos'} found`
+                    : [
+                        safeArtists.length ? `${safeArtists.length} ${safeArtists.length === 1 ? 'artist' : 'artists'}` : '',
+                        safeAlbums.length ? `${safeAlbums.length} ${safeAlbums.length === 1 ? 'album' : 'albums'}` : '',
+                        `${results.length} ${results.length === 1 ? 'song' : 'songs'}`,
+                      ].filter(Boolean).join(' · ')}
               </p>
             ) : null}
           </div>
@@ -268,17 +562,33 @@ function Discover({
           <span />
           <span />
           <span />
-          {isYoutube ? <><span /><span /></> : null}
+          {isYoutube ? <><span /><span /><span /><span /><span /><span /></> : null}
         </div>
       ) : isYoutube ? (
-        <YoutubeThumbnailGrid
-          results={results}
-          onSelectTrack={onSelectTrack}
-          token={token}
-          hasMore={hasMore}
-          isLoadingMore={isLoadingMore}
-          onLoadMore={onLoadMore}
-        />
+        <>
+          {hasCatalogMeta ? (
+            <DiscoverCatalogMatches
+              artists={safeArtists.slice(0, 4)}
+              albums={safeAlbums.slice(0, 4)}
+              token={token}
+              compact
+            />
+          ) : null}
+          <YoutubeThumbnailGrid
+            results={results}
+            libraryTracks={libraryTracks}
+            activeTrack={activeTrack}
+            isPlaying={isPlaying}
+            onSelectTrack={onSelectTrack}
+            onAddToQueue={onAddToQueue}
+            onSaveYouTube={onSaveYouTube}
+            token={token}
+            hasMore={hasMore}
+            isLoadingMore={isLoadingMore}
+            loadMoreError={loadMoreError}
+            onLoadMore={onLoadMore}
+          />
+        </>
       ) : !hasQuery && !discoveryTracks.length && recommendationCache.discoveryError ? (
         <div className="empty-state" role="alert">
           <p>{recommendationCache.discoveryError}</p>
@@ -308,31 +618,48 @@ function Discover({
           />
         </section>
       ) : (
-        <TrackList
-          tracks={results}
-          queueTracks={results}
-          activeTrack={activeTrack}
-          isPlaying={isPlaying}
-          favoriteIds={favoriteIds}
-          onSelectTrack={onSelectTrack}
-          onToggleFavorite={onToggleFavorite}
-          onSaveToLibrary={onSaveToLibrary}
-          onSaveYouTube={onSaveYouTube}
-          token={token}
-          emptyTitle={
-            hasQuery
-              ? `No ${isYoutube ? 'YouTube' : 'library'} matches`
-              : 'Discover your next track'
-          }
-          emptyCopy={
-            hasQuery
-              ? `Nothing matched “${trimmedQuery}”. Try another keyword or switch to ${
-                  isYoutube ? 'Library' : 'YouTube'
-                }.`
-              : 'Type a song title or artist above, or pick a suggestion to get started.'
-          }
-          showSource
-        />
+        <>
+          {hasCatalogMeta ? (
+            <DiscoverCatalogMatches
+              artists={safeArtists}
+              albums={safeAlbums}
+              token={token}
+            />
+          ) : null}
+
+          {results.length > 0 || !hasAnyLibraryMatch ? (
+            <section className="discover-songs-section" aria-label="Matching songs">
+              {hasCatalogMeta && results.length > 0 ? (
+                <h3 className="discover-meta-title">Songs</h3>
+              ) : null}
+              <TrackList
+                tracks={results}
+                queueTracks={results}
+                activeTrack={activeTrack}
+                isPlaying={isPlaying}
+                favoriteIds={favoriteIds}
+                onSelectTrack={onSelectTrack}
+                onToggleFavorite={onToggleFavorite}
+                onSaveToLibrary={onSaveToLibrary}
+                onSaveYouTube={onSaveYouTube}
+                token={token}
+                emptyTitle={
+                  hasQuery
+                    ? `No ${isYoutube ? 'YouTube' : 'library'} matches`
+                    : 'Discover your next track'
+                }
+                emptyCopy={
+                  hasQuery
+                    ? `Nothing matched “${trimmedQuery}”. Try another song, album, or artist, or switch to ${
+                        isYoutube ? 'Library' : 'YouTube'
+                      }.`
+                    : 'Type a song title, album, or artist above, or pick a suggestion to get started.'
+                }
+                showSource
+              />
+            </section>
+          ) : null}
+        </>
       )}
     </div>
   );

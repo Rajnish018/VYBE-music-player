@@ -312,7 +312,7 @@
 }
 
 .artist-detail-follow:hover {
-  border-color: #fff;
+  border-color: var(--text);
 }
 
 .artist-detail-more {
@@ -337,7 +337,7 @@
 }
 
 .artist-detail-more:hover {
-  color: #fff;
+  color: var(--text);
 }
 
 /* =========================================================
@@ -389,7 +389,7 @@
 }
 
 .artist-show-all:hover {
-  color: #fff;
+  color: var(--text);
 }
 
 /* =========================================================
@@ -407,7 +407,8 @@
     42px
     42px
     minmax(0, 1fr)
-    100px
+    90px
+    36px
     60px;
 
   align-items: center;
@@ -506,10 +507,19 @@
   text-overflow: ellipsis;
 }
 
-.artist-song-info span {
+.artist-song-info span,
+.artist-song-album-link {
   display: block;
 
+  max-width: 100%;
+
   margin-top: 3px;
+
+  padding: 0;
+
+  border: 0;
+
+  background: transparent;
 
   overflow: hidden;
 
@@ -521,9 +531,172 @@
 
   font-size: 11px;
 
+  font-family: inherit;
+
+  text-align: left;
+
   white-space: nowrap;
 
   text-overflow: ellipsis;
+}
+
+.artist-song-album-link {
+  cursor: pointer;
+}
+
+.artist-song-album-link:hover,
+.artist-song-album-link:focus-visible {
+  color: var(--text, #fff);
+  text-decoration: underline;
+  outline: none;
+}
+
+.artist-song-like {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted, #888);
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.artist-song-like:hover {
+  color: var(--text, #fff);
+  background: var(--surface-soft, rgba(255, 255, 255, 0.08));
+}
+
+.artist-song-like.active {
+  color: var(--accent, #e0b354);
+}
+
+.artist-song-like svg {
+  width: 16px;
+  height: 16px;
+}
+
+.artist-song-like.active svg {
+  fill: currentColor;
+}
+
+/* =========================================================
+   SONGS YOU LIKED STRIP
+========================================================= */
+
+.artist-liked-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.artist-liked-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+  border-radius: 10px;
+  background: var(--surface, rgba(255, 255, 255, 0.04));
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.artist-liked-card:hover {
+  background: var(--surface-soft, rgba(255, 255, 255, 0.08));
+  border-color: var(--line-strong, rgba(255, 255, 255, 0.16));
+}
+
+.artist-liked-card-active {
+  border-color: var(--accent, #e0b354);
+}
+
+.artist-liked-cover {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--surface-soft, rgba(255, 255, 255, 0.06));
+}
+
+.artist-liked-cover img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+.artist-liked-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.artist-liked-meta strong,
+.artist-liked-meta span {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.artist-liked-meta strong {
+  color: var(--text, #fff);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.artist-liked-meta span {
+  margin-top: 2px;
+  color: var(--muted, #888);
+  font-size: 11px;
+}
+
+/* =========================================================
+   DISCOGRAPHY TABS
+========================================================= */
+
+.artist-discography-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.artist-discography-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.12));
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted, #aaa);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.artist-discography-tab:hover {
+  color: var(--text, #fff);
+  border-color: var(--line-strong, rgba(255, 255, 255, 0.24));
+}
+
+.artist-discography-tab.active {
+  background: var(--text, #fff);
+  color: #111;
+  border-color: var(--text, #fff);
+}
+
+.artist-discography-tab span {
+  font-size: 11px;
+  opacity: 0.72;
 }
 
 .artist-song-year,
@@ -1325,6 +1498,24 @@
   .artist-detail-placeholder svg {
     width: 44px;
     height: 44px;
+  }
+
+  .artist-song-row {
+    grid-template-columns: 28px 40px minmax(0, 1fr) 34px 52px;
+    padding: 6px;
+  }
+
+  .artist-song-year {
+    display: none;
+  }
+
+  .artist-albums-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+
+  .artist-liked-strip {
+    grid-template-columns: 1fr;
   }
 }
 

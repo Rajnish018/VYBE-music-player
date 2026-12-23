@@ -1,0 +1,182 @@
+.yt-fallback-player {
+  position: fixed;
+  right: 18px;
+  bottom: 104px;
+  width: 288px;
+  z-index: 1150;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--line-strong, rgba(255, 255, 255, 0.18));
+  background: var(--surface, #181b1f);
+  box-shadow: var(--shadow, 0 24px 70px rgba(0, 0, 0, 0.45));
+  transition: width 0.2s ease, opacity 0.2s ease;
+}
+
+.yt-fallback-player.docked {
+  right: 0;
+  bottom: 0;
+  width: 1px;
+  height: 1px;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.yt-fallback-player.error-only {
+  width: 288px;
+}
+
+.yt-fallback-player.hidden {
+  display: none;
+}
+
+.yt-fallback-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--muted, #aaa49a);
+  border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.1));
+}
+
+.yt-fallback-player.docked .yt-fallback-header,
+.yt-fallback-player.error-only .yt-fallback-header {
+  border-bottom: 0;
+}
+
+.yt-fallback-player.docked .yt-fallback-header {
+  display: none;
+}
+
+.yt-fallback-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yt-fallback-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.yt-fallback-btn {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted, #aaa49a);
+  font-size: 0.9rem;
+  line-height: 1;
+  padding: 0;
+  cursor: pointer;
+}
+
+.yt-fallback-btn:hover {
+  color: var(--text, #f7f3ea);
+  background: var(--surface-soft, rgba(255, 255, 255, 0.08));
+}
+
+.yt-fallback-frame {
+  width: 288px;
+  height: 162px;
+  background: #000;
+}
+
+.yt-fallback-player.docked .yt-fallback-frame,
+.yt-fallback-player.error-only .yt-fallback-frame {
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+  position: absolute;
+  pointer-events: none;
+}
+
+@media (max-width: 760px) {
+  .yt-fallback-player {
+    right: 10px;
+    left: 10px;
+    bottom: 146px;
+    width: auto;
+  }
+
+  .yt-fallback-player.docked {
+    left: auto;
+    right: 0;
+    bottom: 0;
+    width: 1px;
+  }
+
+  .yt-fallback-player.error-only {
+    left: auto;
+    width: min(288px, calc(100vw - 20px));
+  }
+
+  .yt-fallback-frame {
+    width: 100%;
+    height: 180px;
+  }
+}
+
+.yt-fallback-error {
+  padding: 8px 10px 9px;
+  border-top: 1px solid var(--line, rgba(255, 255, 255, 0.1));
+  background: var(--toast-error-bg, rgba(168, 46, 56, 0.18));
+  color: var(--text, #f7f3ea);
+}
+
+.yt-fallback-error-text {
+  margin: 0 0 7px;
+  font-size: 0.72rem;
+  line-height: 1.35;
+  color: var(--toast-error-text, #ffd8dc);
+}
+
+.yt-fallback-error-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.yt-fallback-action-btn,
+.yt-fallback-action-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.yt-fallback-action-btn {
+  border: 1px solid var(--line-strong, rgba(255, 255, 255, 0.2));
+  background: var(--surface-soft, rgba(255, 255, 255, 0.08));
+  color: var(--text, #f7f3ea);
+}
+
+.yt-fallback-action-link {
+  border: 1px solid transparent;
+  background: var(--accent, #e0b354);
+  color: #161410;
+}
+
+.yt-fallback-action-btn:hover,
+.yt-fallback-action-link:hover {
+  filter: brightness(1.06);
+}
