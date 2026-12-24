@@ -10,6 +10,7 @@ import Icon from '../../components/Icons';
 import CoverImage from '../../components/CoverImage';
 import './Albums.css';
 import PageHeader from '../../components/PageHeader';
+import { tracksApi } from '../../api';
 import {
   buildAlbumRoute,
   getAlbumArtist,
@@ -19,6 +20,31 @@ import {
 } from '../../utils/album';
 
 const ALBUMS_PER_LOAD = 20;
+const ALBUM_CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
+const albumCatalogCache = new Map();
+
+function readAlbumCatalogCache(token) {
+  if (!token) return null;
+  const entry = albumCatalogCache.get(token);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    albumCatalogCache.delete(token);
+    return null;
+  }
+  return entry.tracks;
+}
+
+function writeAlbumCatalogCache(token, tracks) {
+  if (!token || !Array.isArray(tracks)) return;
+  if (albumCatalogCache.size >= 5) {
+    const oldest = albumCatalogCache.keys().next().value;
+    if (oldest !== undefined) albumCatalogCache.delete(oldest);
+  }
+  albumCatalogCache.set(token, {
+    tracks,
+    expiresAt: Date.now() + ALBUM_CATALOG_CACHE_TTL_MS,
+  });
+}
 
 function normalizeAlbumName(value) {
   return String(value || '')
@@ -42,8 +68,63 @@ function Albums({ tracks = [], token }) {
   const [query, setQuery] = useState('');
   const [visibleCount, setVisibleCount] =
     useState(ALBUMS_PER_LOAD);
+  const [catalogTracks, setCatalogTracks] = useState(() => readAlbumCatalogCache(token));
+  const [catalogLoading, setCatalogLoading] = useState(() => Boolean(token && !readAlbumCatalogCache(token)));
 
   const loadMoreRef = useRef(null);
+
+  useEffect(() => {
+    if (!token) {
+      setCatalogTracks(null);
+      setCatalogLoading(false);
+      return undefined;
+    }
+
+    const cached = readAlbumCatalogCache(token);
+    if (cached) {
+      setCatalogTracks(cached);
+      setCatalogLoading(false);
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    setCatalogLoading(true);
+    tracksApi.getAll(token, controller.signal)
+      .then((allTracks) => {
+        if (controller.signal.aborted) return;
+        const list = Array.isArray(allTracks) ? allTracks : [];
+        writeAlbumCatalogCache(token, list);
+        setCatalogTracks(list);
+      })
+      .catch((error) => {
+        if (error?.name === 'AbortError' || controller.signal.aborted) return;
+        // Fall back to saved library tracks if the catalog fetch fails.
+        setCatalogTracks(null);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setCatalogLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [token]);
+
+  // Prefer the full catalog so album cards always show the true total song
+  // count instead of only the songs saved in the user's library.
+  const effectiveTracks = useMemo(() => {
+    const base = Array.isArray(catalogTracks) && catalogTracks.length > 0
+      ? catalogTracks
+      : tracks;
+    const byId = new Map();
+    base.forEach((track) => {
+      if (track?.id != null) byId.set(String(track.id), track);
+    });
+    tracks.forEach((track) => {
+      if (track?.id != null && !byId.has(String(track.id))) {
+        byId.set(String(track.id), track);
+      }
+    });
+    return [...byId.values()];
+  }, [catalogTracks, tracks]);
 
   /*
    * Group songs into albums
@@ -51,7 +132,7 @@ function Albums({ tracks = [], token }) {
   const albums = useMemo(() => {
     const grouped = new Map();
 
-    tracks.forEach((track) => {
+    effectiveTracks.forEach((track) => {
       const candidateName = track?.albumRecord?.name || track?.album || '';
       if (isGenericSingleAlbum(candidateName)) {
         return;
@@ -160,7 +241,7 @@ function Albums({ tracks = [], token }) {
           }
         )
       );
-  }, [tracks]);
+  }, [effectiveTracks]);
 
   /*
    * Search albums
@@ -328,7 +409,20 @@ function Albums({ tracks = [], token }) {
           EMPTY STATE
       ========================= */}
 
-      {filteredAlbums.length === 0 ? (
+      {catalogLoading && !catalogTracks ? (
+        <div className="albums-grid" aria-busy="true" aria-label="Loading albums">
+          {Array.from({ length: 8 }, (_, idx) => (
+            <div className="album-card" key={idx} aria-hidden="true">
+              <div className="album-card-cover album-skeleton-block" />
+              <div className="album-card-info">
+                <span className="album-skeleton-line" style={{ width: '74%', height: 14, marginBottom: 8 }} />
+                <span className="album-skeleton-line" style={{ width: '52%', height: 12, marginBottom: 6 }} />
+                <span className="album-skeleton-line" style={{ width: '40%', height: 11 }} />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : filteredAlbums.length === 0 ? (
         <div className="albums-empty">
           <Icon name="music" />
 

@@ -411,14 +411,48 @@ export function PlayerProvider({
       return new Set();
     }
   })());
+  const globalPreferEmbedRef = useRef((() => {
+    try {
+      const raw = window.sessionStorage.getItem('aura_yt_embed_global');
+      if (!raw) return 0;
+      const parsed = JSON.parse(raw);
+      if (parsed?.value === true && Number(parsed.expiresAt) > Date.now()) {
+        return Number(parsed.expiresAt);
+      }
+      window.sessionStorage.removeItem('aura_yt_embed_global');
+    } catch {
+      // Ignore storage errors in restricted browsing contexts.
+    }
+    return 0;
+  })());
   const useMinimizedYoutubeIframe = import.meta.env.VITE_YOUTUBE_PROXY_STREAM !== 'true';
-  const shouldPreferYoutubeEmbed = useCallback((videoId) => (
-    Boolean(
-      videoId &&
-      (useMinimizedYoutubeIframe || youtubeEmbedFallbackIdsRef.current.has(String(videoId))),
-    )
-  ), [useMinimizedYoutubeIframe]);
-  const markYoutubeEmbedPreferred = useCallback((videoId) => {
+  const shouldPreferYoutubeEmbed = useCallback((videoId) => {
+    if (!videoId) return false;
+    if (useMinimizedYoutubeIframe) return true;
+    if (globalPreferEmbedRef.current > Date.now()) return true;
+    if (globalPreferEmbedRef.current > 0) {
+      globalPreferEmbedRef.current = 0;
+      try {
+        window.sessionStorage.removeItem('aura_yt_embed_global');
+      } catch {
+        // Ignore storage errors in restricted browsing contexts.
+      }
+    }
+    return youtubeEmbedFallbackIdsRef.current.has(String(videoId));
+  }, [useMinimizedYoutubeIframe]);
+  const markYoutubeEmbedPreferred = useCallback((videoId, isGlobal = false) => {
+    if (isGlobal) {
+      const expiresAt = Date.now() + 10 * 60 * 1000;
+      globalPreferEmbedRef.current = expiresAt;
+      try {
+        window.sessionStorage.setItem(
+          'aura_yt_embed_global',
+          JSON.stringify({ value: true, expiresAt }),
+        );
+      } catch {
+        // Ignore storage errors in restricted browsing contexts.
+      }
+    }
     const cleanId = videoId ? String(videoId) : '';
     if (!cleanId) return;
     const set = youtubeEmbedFallbackIdsRef.current;
@@ -974,8 +1008,10 @@ export function PlayerProvider({
     const duration = Number.isFinite(audio.duration) && audio.duration > 0
       ? audio.duration
       : safeNumber(activeTrack?.duration);
-    const remaining = duration - Math.max(0, safeNumber(audio.currentTime));
-    if (remaining > 15 || remaining <= 0) return;
+    const elapsed = Math.max(0, safeNumber(audio.currentTime));
+    const remaining = duration - elapsed;
+    if (remaining <= 0) return;
+    if (elapsed < 5 && remaining > 60) return;
 
     let nextIndex = currentIndex;
     let nextTrack = null;
@@ -1184,7 +1220,7 @@ export function PlayerProvider({
 
         if (!controller.signal.aborted) {
           if (isYoutubeTrack && data.preferEmbed === true) {
-            markYoutubeEmbedPreferred(track.youtubeId);
+            markYoutubeEmbedPreferred(track.youtubeId, Boolean(data.preferEmbedGlobal));
             setPlaybackError('');
             setIsLoadingAudio(true);
             setIsLiveStream(false);

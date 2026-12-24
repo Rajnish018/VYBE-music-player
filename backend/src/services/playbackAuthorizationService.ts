@@ -55,3 +55,51 @@ export async function canUserPlayTrack(
 
   return isTrackPlayableByUser(userId, user?.status ?? null, track);
 }
+
+export interface AuthorizedMusicFile {
+  id: string;
+  megaNodeId: string;
+  fileSize: bigint;
+  mimeType: string | null;
+}
+
+/**
+ * Single-query authorization + musicFile lookup for ticket creation when
+ * `authenticate()` has already verified the caller is an ACTIVE user.
+ */
+export async function authorizeAndLoadPlaybackTrack(
+  userId: string,
+  trackId: string,
+): Promise<{ allowed: boolean; musicFile: AuthorizedMusicFile | null }> {
+  const track = await prisma.track.findUnique({
+    where: { id: trackId },
+    select: {
+      status: true,
+      isPublic: true,
+      ownerId: true,
+      accessGrants: {
+        where: { userId },
+        select: { userId: true },
+        take: 1,
+      },
+      musicFiles: {
+        take: 1,
+        select: {
+          id: true,
+          megaNodeId: true,
+          fileSize: true,
+          mimeType: true,
+        },
+      },
+    },
+  });
+
+  if (!isTrackPlayableByUser(userId, UserStatus.ACTIVE, track)) {
+    return { allowed: false, musicFile: null };
+  }
+
+  return {
+    allowed: true,
+    musicFile: track?.musicFiles?.[0] ?? null,
+  };
+}

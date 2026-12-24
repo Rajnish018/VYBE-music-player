@@ -5,6 +5,7 @@ const CACHE_KEYS = [
   'music-player-playback-state',
   'music-player-track-id',
   'aura_yt_embed_ids',
+  'aura_yt_embed_global',
 ];
 
 const SHORTCUTS = [
@@ -37,7 +38,10 @@ function ProfileSettings({ user }) {
 
   function handleClearCache() {
     try {
-      CACHE_KEYS.forEach((key) => window.localStorage.removeItem(key));
+      CACHE_KEYS.forEach((key) => {
+        window.localStorage.removeItem(key);
+        window.sessionStorage.removeItem(key);
+      });
       setCacheCleared(true);
       showToast('Local playback cache cleared.', { type: 'success' });
       window.setTimeout(() => setCacheCleared(false), 3000);

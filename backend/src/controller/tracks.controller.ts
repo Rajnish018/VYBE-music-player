@@ -51,7 +51,17 @@ import {
   PLAYBACK_TICKET_EXPIRES_SECONDS,
   verifyPlaybackTicket,
 } from '../utils/auth';
-import { canUserPlayTrack } from '../services/playbackAuthorizationService';
+import {
+  authorizeAndLoadPlaybackTrack,
+  canUserPlayTrack,
+} from '../services/playbackAuthorizationService';
+import { hasAnyReadyHlsRenditions } from '../services/hlsAvailabilityCache';
+import {
+  getCachedFirstChunk,
+  invalidateFirstChunk,
+  resolveCachedPrefixRange,
+  warmFirstChunk,
+} from '../services/firstChunkCache';
 import { playableTrackWhere } from '../services/recommendation/shared/playable-track';
 import {
   getStorageAdapter,
@@ -2401,6 +2411,10 @@ export async function replaceTrackAudio(req: Request, res: Response) {
       );
 
     transactionCommitted = true;
+    trackFileCache.delete(track.id);
+    if (oldMegaAudioNodeId) {
+      invalidateFirstChunk(oldMegaAudioNodeId);
+    }
 
     console.log(
       `[AUDIO REPLACEMENT] DB transaction committed for operation ${operationId}.`,
@@ -2808,6 +2822,8 @@ export async function deleteTrackAudio(req: Request, res: Response) {
 
     transactionCommitted =
       true;
+    trackFileCache.delete(id);
+    invalidateFirstChunk(existingFile.megaNodeId);
 
     console.log(
       `[DELETE AUDIO] Database transaction committed for operation ${operationId}.`,
@@ -5908,30 +5924,24 @@ export async function createPlaybackTicket(req: Request, res: Response) {
   try {
     const { id: trackId } = req.params;
     const userId = req.user!.id;
-    if (!(await canUserPlayTrack(userId, trackId))) {
-      return res.status(404).json({
-        error: 'Playable track not found',
-      });
-    }
-
-    const musicFile = await prisma.musicFile.findFirst({
-      where: { trackId },
-      select: {
-        id: true,
-        megaNodeId: true,
-        fileSize: true,
-        mimeType: true,
-      },
-    });
-    if (!musicFile) {
+    const { allowed, musicFile } = await authorizeAndLoadPlaybackTrack(userId, trackId);
+    if (!allowed || !musicFile) {
       return res.status(404).json({
         error: 'Playable track not found',
       });
     }
     setStreamAuthCached(userId, trackId);
-    setCachedTrackFile(trackId, musicFile);
+    const cachedFile = setCachedTrackFile(trackId, musicFile);
+    if (cachedFile) {
+      // Pre-warm the first 512 KiB in RAM so the initial Range request starts instantly.
+      void warmFirstChunk(
+        cachedFile.megaNodeId,
+        cachedFile.fileSize,
+        (range) => getStorageAdapter('MEGA').getObjectStream(cachedFile.megaNodeId, range),
+      );
+    }
 
-    const hlsProfiles = process.env.HLS_ENABLED === 'true'
+    const hlsProfiles = (await hasAnyReadyHlsRenditions())
       ? await prisma.audioRendition.findMany({
         where: {
           trackId,
@@ -6102,6 +6112,22 @@ export async function streamTrack(req: Request, res: Response) {
         return res.end();
       }
 
+      const cachedFull = getCachedFirstChunk(megaNodeId);
+      if (
+        cachedFull &&
+        cachedFull.fileSize === fileSize &&
+        cachedFull.buffer.length === fileSize
+      ) {
+        res.writeHead(200, {
+          'Content-Length': cachedFull.buffer.length,
+          'Content-Type': contentType,
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'private, max-age=300',
+        });
+        res.end(cachedFull.buffer);
+        return;
+      }
+
       stream = await storageAdapter.getObjectStream(megaNodeId);
       if (clientIsGone()) {
         cleanupStream();
@@ -6149,6 +6175,27 @@ export async function streamTrack(req: Request, res: Response) {
         'Cache-Control': 'private, max-age=300',
       });
       return res.end();
+    }
+
+    if (start === 0) {
+      const cachedPrefix = getCachedFirstChunk(megaNodeId);
+      if (cachedPrefix && cachedPrefix.fileSize === fileSize) {
+        const slice = resolveCachedPrefixRange(cachedPrefix, start, end);
+        if (slice) {
+          console.info('[STREAM] Serving initial range from first-chunk cache', {
+            requestId, start: slice.start, end: slice.end, bytes: slice.data.length,
+          });
+          res.writeHead(206, {
+            'Content-Range': `bytes ${slice.start}-${slice.end}/${fileSize}`,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': slice.data.length,
+            'Content-Type': contentType,
+            'Cache-Control': 'private, max-age=300',
+          });
+          res.end(slice.data);
+          return;
+        }
+      }
     }
 
     // Create stream and attach error handlers before writing headers.

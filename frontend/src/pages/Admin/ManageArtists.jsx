@@ -24,6 +24,16 @@ import './ManageArtists.css';
 
 const ARTISTS_PER_LOAD = 20;
 
+function getArtistInitials(name = '') {
+  const words = String(name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (!words.length) return 'A';
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return `${words[0][0]}${words[1][0]}`.toUpperCase();
+}
+
 function ManageArtists({
   token,
 }) {
@@ -822,14 +832,16 @@ function ManageArtists({
       {loading &&
       artists.length === 0 ? (
 
-        <div className="manage-artists-loading">
-
-          <span className="manage-artists-loader" />
-
-          <span>
-            Loading artists...
-          </span>
-
+        <div className="manage-artists-grid manage-artists-skeleton-grid" role="status" aria-label="Loading artists">
+          {Array.from({ length: 10 }, (_, idx) => (
+            <div key={idx} className="manage-artist-card manage-artist-skeleton-card" aria-hidden="true">
+              <div className="manage-artist-cover manage-artist-skeleton-shimmer" />
+              <div className="manage-artist-info">
+                <span className="manage-artist-skeleton-line is-name manage-artist-skeleton-shimmer" />
+                <span className="manage-artist-skeleton-line is-meta manage-artist-skeleton-shimmer" />
+              </div>
+            </div>
+          ))}
         </div>
 
       ) : artists.length === 0 ? (
@@ -910,12 +922,17 @@ function ManageArtists({
                         token={
                           token
                         }
+                        fallback={
+                          <div className="manage-artist-placeholder manage-artist-initials" aria-hidden="true">
+                            {getArtistInitials(artist.name)}
+                          </div>
+                        }
                       />
 
                     ) : (
 
-                      <div className="manage-artist-placeholder">
-                        <Icon name="user" />
+                      <div className="manage-artist-placeholder manage-artist-initials" aria-hidden="true">
+                        {getArtistInitials(artist.name)}
                       </div>
 
                     )}
@@ -1110,136 +1127,128 @@ function ManageArtists({
                   IMAGE
               ======================================= */}
 
-              <div
-                className="artist-edit-avatar"
-                onMouseDown={(
-                  event,
-                ) =>
-                  event.stopPropagation()
-                }
-              >
-
-                {modalImage ? (
-
-                  <img
-                    src={modalImage}
-                    alt={
-                      artistName ||
-                      'Artist'
-                    }
-                  />
-
-                ) : (
-
-                  <div className="artist-edit-avatar-placeholder">
-                    <Icon name="user" />
-                  </div>
-
-                )}
-
-                {/* =================================
-                    UPLOAD BUTTON
-                ================================= */}
-
-                <label
-                  htmlFor="artist-image-upload"
-                  className="artist-upload-overlay"
-                  tabIndex={0}
-                  onClick={(
-                    event,
-                  ) => {
-                    event.stopPropagation();
-                  }}
-                  onMouseDown={(
-                    event,
-                  ) => {
-                    event.stopPropagation();
-                  }}
+              <div className="artist-edit-media">
+                <div
+                  className="artist-edit-avatar"
+                  onMouseDown={(event) => event.stopPropagation()}
                 >
-                  <Icon name="upload" />
+                  {modalImage ? (
+                    <img
+                      src={modalImage}
+                      alt={artistName || 'Artist'}
+                    />
+                  ) : (
+                    <div className="artist-edit-avatar-placeholder">
+                      {artistName.trim() ? (
+                        <span className="artist-edit-avatar-initials">
+                          {getArtistInitials(artistName)}
+                        </span>
+                      ) : (
+                        <Icon name="user" />
+                      )}
+                    </div>
+                  )}
 
-                  <span>
-                    Upload
-                  </span>
-                </label>
+                  <label
+                    htmlFor="artist-image-upload"
+                    className="artist-upload-overlay"
+                    tabIndex={0}
+                    onClick={(event) => event.stopPropagation()}
+                    onMouseDown={(event) => event.stopPropagation()}
+                  >
+                    <Icon name="upload" />
+                    <span>{modalImage ? 'Change' : 'Upload'}</span>
+                  </label>
+                </div>
+
+                <div className="artist-edit-media-actions">
+                  <p className="artist-edit-media-hint">
+                    {artistImageFile
+                      ? artistImageFile.name
+                      : 'Square PNG, JPG, or WebP photo recommended.'}
+                  </p>
+                  <div className="artist-edit-media-buttons">
+                    <label
+                      htmlFor="artist-image-upload"
+                      className="artist-media-btn"
+                      onClick={(event) => event.stopPropagation()}
+                    >
+                      <Icon name="upload" />
+                      <span>{modalImage ? 'Change photo' : 'Upload photo'}</span>
+                    </label>
+                    {artistImageFile ? (
+                      <button
+                        type="button"
+                        className="artist-media-btn is-subtle"
+                        onClick={() => {
+                          setArtistImageFile(null);
+                          setArtistImagePreview('');
+                        }}
+                      >
+                        Remove
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
 
                 <input
                   id="artist-image-upload"
                   type="file"
                   accept="image/png,image/jpeg,image/jpg,image/webp,image/gif"
-                  onChange={
-                    handleArtistImageChange
-                  }
-                  onClick={(
-                    event,
-                  ) => {
-                    event.stopPropagation();
-                  }}
-                  onMouseDown={(
-                    event,
-                  ) => {
-                    event.stopPropagation();
-                  }}
+                  onChange={handleArtistImageChange}
+                  onClick={(event) => event.stopPropagation()}
+                  onMouseDown={(event) => event.stopPropagation()}
                   hidden
                 />
-
               </div>
 
               {/* =======================================
                   NAME
               ======================================= */}
 
-              <label htmlFor="artist-name">
-                Artist Name
-              </label>
+              <div className="artist-field-label-row">
+                <label htmlFor="artist-name">
+                  Artist Name
+                </label>
+                <span className="artist-field-count">
+                  {artistName.length}/150
+                </span>
+              </div>
 
               <input
                 id="artist-name"
+                className="artist-edit-input"
                 type="text"
-                value={
-                  artistName
-                }
-                onChange={(
-                  event,
-                ) =>
-                  setArtistName(
-                    event.target.value,
-                  )
-                }
-                placeholder="Artist name"
+                value={artistName}
+                onChange={(event) => setArtistName(event.target.value)}
+                placeholder="e.g. Arijit Singh"
                 maxLength={150}
                 required
-                disabled={
-                  saving
-                }
+                disabled={saving}
               />
 
               {/* =======================================
                   DESCRIPTION
               ======================================= */}
 
-              <label htmlFor="artist-description">
-                Description
-              </label>
+              <div className="artist-field-label-row">
+                <label htmlFor="artist-description">
+                  Bio / Description
+                </label>
+                <span className="artist-field-count">
+                  {artistDescription.length}/1000
+                </span>
+              </div>
 
               <textarea
                 id="artist-description"
-                value={
-                  artistDescription
-                }
-                onChange={(
-                  event,
-                ) =>
-                  setArtistDescription(
-                    event.target.value,
-                  )
-                }
-                placeholder="Write something about this artist..."
-                rows={5}
+                className="artist-edit-textarea"
+                value={artistDescription}
+                onChange={(event) => setArtistDescription(event.target.value)}
+                placeholder="Add a short bio, genre, or background about this artist..."
+                rows={4}
                 maxLength={1000}
-                disabled={
-                  saving
-                }
+                disabled={saving}
               />
 
               {/* =======================================

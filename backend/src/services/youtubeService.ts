@@ -2280,11 +2280,7 @@ export async function resolveYouTubeAudio(
     throw new Error('Invalid YouTube video ID');
   }
 
-  if (
-    !getYoutubeProxy() &&
-    !hasYoutubeCookiesConfigured() &&
-    (process.env.YOUTUBE_PREFER_EMBED === 'true' || isVideoBotCheckCoolingDown(cleanId))
-  ) {
+  if (isYoutubeEmbedPreferred(cleanId)) {
     throw new YouTubeStreamError(
       'YOUTUBE_BOT_CHECK',
       422,

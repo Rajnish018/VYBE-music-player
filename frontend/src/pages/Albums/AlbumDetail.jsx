@@ -10,9 +10,38 @@ import Icon from '../../components/Icons';
 import CoverImage from '../../components/CoverImage';
 import TrackList from '../../components/TrackList';
 import { tracksApi } from '../../api';
-import { getAlbumLookupSelection, normalizeAlbumPart, selectAlbumDetailTracks } from '../../utils/album';
+import { getAlbumLookupSelection, selectAlbumDetailTracks } from '../../utils/album';
 
 import './Albums.css';
+
+const ALBUM_DETAIL_CACHE_TTL_MS = 5 * 60 * 1000;
+const ALBUM_DETAIL_CACHE_MAX = 40;
+const albumDetailCache = new Map();
+
+function readAlbumDetailCache(key) {
+  if (!key) return null;
+  const entry = albumDetailCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    albumDetailCache.delete(key);
+    return null;
+  }
+  albumDetailCache.delete(key);
+  albumDetailCache.set(key, entry);
+  return entry.album;
+}
+
+function writeAlbumDetailCache(key, album) {
+  if (!key || !album) return;
+  if (albumDetailCache.size >= ALBUM_DETAIL_CACHE_MAX) {
+    const oldest = albumDetailCache.keys().next().value;
+    if (oldest !== undefined) albumDetailCache.delete(oldest);
+  }
+  albumDetailCache.set(key, {
+    album,
+    expiresAt: Date.now() + ALBUM_DETAIL_CACHE_TTL_MS,
+  });
+}
 
 function getAlbumCover(tracks) {
   return (
@@ -32,7 +61,6 @@ function formatTotalDuration(tracks) {
 }
 
 function AlbumDetail({
-  tracks = [],
   token,
   activeTrack,
   isPlaying,
@@ -45,9 +73,6 @@ function AlbumDetail({
   const location = useLocation();
   const { albumKey } = useParams();
   const [searchParams] = useSearchParams();
-  const [remoteAlbum, setRemoteAlbum] = useState(null);
-  const [albumLoading, setAlbumLoading] = useState(true);
-  const [albumError, setAlbumError] = useState('');
 
   const decodedAlbumKey = decodeURIComponent(
     albumKey || '',
@@ -55,52 +80,52 @@ function AlbumDetail({
   // Prefer selection metadata carried by recommendation cards so the canonical
   // /albums/<name> URL stays clean. Keep query parsing for existing links.
   const { albumId, artistId, albumArtist, releaseYear } = getAlbumLookupSelection(location.state, searchParams);
+  const cacheKey = useMemo(
+    () => `${token || ''}|${decodedAlbumKey}|${albumId || ''}|${artistId || ''}|${albumArtist || ''}|${releaseYear || ''}`,
+    [token, decodedAlbumKey, albumId, artistId, albumArtist, releaseYear],
+  );
+
+  const [remoteAlbum, setRemoteAlbum] = useState(() => readAlbumDetailCache(cacheKey));
+  const [albumLoading, setAlbumLoading] = useState(() => !readAlbumDetailCache(cacheKey));
+  const [albumError, setAlbumError] = useState('');
 
   useEffect(() => {
     let cancelled = false;
+    const cached = readAlbumDetailCache(cacheKey);
+    if (cached) {
+      setRemoteAlbum(cached);
+      setAlbumLoading(false);
+      setAlbumError('');
+      return () => { cancelled = true; };
+    }
+
     setRemoteAlbum(null);
     setAlbumLoading(true);
     setAlbumError('');
     tracksApi.getAlbum(decodedAlbumKey, token, artistId, undefined, albumArtist, releaseYear, albumId)
       .then((data) => {
-        if (!cancelled) setRemoteAlbum(data?.album || null);
+        if (cancelled) return;
+        const nextAlbum = data?.album || null;
+        if (nextAlbum) writeAlbumDetailCache(cacheKey, nextAlbum);
+        setRemoteAlbum(nextAlbum);
       })
       .catch((error) => {
         if (!cancelled) setAlbumError(error?.message || 'Unable to load this album.');
       })
       .finally(() => !cancelled && setAlbumLoading(false));
     return () => { cancelled = true; };
-  }, [decodedAlbumKey, token, albumId, artistId, albumArtist, releaseYear]);
-
-  // Show already-loaded library tracks immediately while the authoritative
-  // catalog request completes so navigation feels instant.
-  const localPreviewTracks = useMemo(() => {
-    if (!Array.isArray(tracks) || !tracks.length) return [];
-    const targetName = normalizeAlbumPart(decodedAlbumKey);
-    const targetArtist = normalizeAlbumPart(albumArtist);
-    return tracks.filter((track) => {
-      const trackAlbumId = track?.albumId || track?.albumRecord?.id || '';
-      if (albumId && trackAlbumId && trackAlbumId === albumId) return true;
-      const trackAlbumName = normalizeAlbumPart(track?.albumRecord?.name || track?.album);
-      if (!targetName || trackAlbumName !== targetName) return false;
-      if (albumId && trackAlbumId && trackAlbumId !== albumId) return false;
-      if (targetArtist) {
-        const trackAlbumArtist = normalizeAlbumPart(track?.albumRecord?.albumArtist || track?.albumArtist);
-        if (trackAlbumArtist && trackAlbumArtist !== targetArtist) return false;
-      }
-      return true;
-    });
-  }, [tracks, decodedAlbumKey, albumId, albumArtist]);
+  }, [cacheKey, decodedAlbumKey, token, albumId, artistId, albumArtist, releaseYear]);
 
   /*
-   * Build the album from the authoritative catalog response (falling back to
-   * instant local library preview while loading).
+   * Build the album strictly from the authoritative catalog response so the
+   * tracklist never flashes a partial library subset before loading all songs.
    */
   const album = useMemo(() => {
+    if (!remoteAlbum) {
+      return null;
+    }
     const hasAuthoritativeAlbum = Boolean(albumId || remoteAlbum?.id);
-    const albumTracks = remoteAlbum
-      ? selectAlbumDetailTracks(remoteAlbum, decodedAlbumKey, hasAuthoritativeAlbum)
-      : (albumLoading ? localPreviewTracks : []);
+    const albumTracks = selectAlbumDetailTracks(remoteAlbum, decodedAlbumKey, hasAuthoritativeAlbum);
 
     if (!albumTracks.length) {
       return null;
@@ -208,12 +233,9 @@ function AlbumDetail({
         sortedTracks,
       ),
       tracks: sortedTracks,
-      isPreview: !remoteAlbum && albumLoading,
     };
   }, [
     remoteAlbum,
-    albumLoading,
-    localPreviewTracks,
     decodedAlbumKey,
     albumId,
   ]);
@@ -467,11 +489,7 @@ function AlbumDetail({
           </div>
 
           <span>
-            {album.isPreview ? (
-              <span className="album-sync-note">Updating…</span>
-            ) : (
-              album.tracks.length
-            )}
+            {album.tracks.length}
           </span>
         </div>
 

@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { RotateCw } from 'lucide-react';
 import Icon from '../../components/Icons';
 import CoverImage from '../../components/CoverImage';
 import EditSong from './EditSong';
@@ -15,6 +16,52 @@ import { formatAdminSongCount } from '../../utils/optimisticUpdates';
 import './ManageSongs.css';
 
 const SONGS_PER_LOAD = 20;
+const MANAGE_SONGS_CACHE_TTL_MS = 5 * 60 * 1000;
+const MANAGE_SONGS_CACHE_MAX = 20;
+const manageSongsCache = new Map();
+
+function getCacheKey(token, search) {
+  return `${token || ''}|${String(search || '').trim().toLowerCase()}`;
+}
+
+function readManageSongsCache(token, search) {
+  if (!token) return null;
+  const key = getCacheKey(token, search);
+  const entry = manageSongsCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    manageSongsCache.delete(key);
+    return null;
+  }
+  manageSongsCache.delete(key);
+  manageSongsCache.set(key, entry);
+  return entry;
+}
+
+function writeManageSongsCache(token, search, payload) {
+  if (!token) return;
+  const key = getCacheKey(token, search);
+  if (manageSongsCache.size >= MANAGE_SONGS_CACHE_MAX) {
+    const oldest = manageSongsCache.keys().next().value;
+    if (oldest !== undefined) manageSongsCache.delete(oldest);
+  }
+  manageSongsCache.set(key, {
+    ...payload,
+    expiresAt: Date.now() + MANAGE_SONGS_CACHE_TTL_MS,
+  });
+}
+
+function invalidateManageSongsCache(token) {
+  if (!token) {
+    manageSongsCache.clear();
+    return;
+  }
+  for (const key of manageSongsCache.keys()) {
+    if (key.startsWith(`${token}|`)) {
+      manageSongsCache.delete(key);
+    }
+  }
+}
 
 function formatDuration(seconds) {
   if (
@@ -57,11 +104,12 @@ function ManageSongs({
   onRefresh,
 }) {
   const { confirm, showToast } = useFeedback();
-  const [adminTracks, setAdminTracks] = useState([]);
-  const [nextCursor, setNextCursor] = useState(null);
-  const [catalogTotal, setCatalogTotal] = useState(0);
-  const [filteredTotal, setFilteredTotal] = useState(0);
-  const [hasLoaded, setHasLoaded] = useState(false);
+  const initialCache = readManageSongsCache(token, '');
+  const [adminTracks, setAdminTracks] = useState(() => initialCache?.tracks || []);
+  const [nextCursor, setNextCursor] = useState(() => initialCache?.nextCursor || null);
+  const [catalogTotal, setCatalogTotal] = useState(() => initialCache?.total || 0);
+  const [filteredTotal, setFilteredTotal] = useState(() => initialCache?.filteredTotal || 0);
+  const [hasLoaded, setHasLoaded] = useState(() => Boolean(initialCache));
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState('');
   const [selectedId, setSelectedId] = useState(null);
@@ -86,7 +134,7 @@ function ManageSongs({
     };
   }, [query]);
 
-  const fetchCatalogPage = useCallback(async ({ cursor = null, replace = false, search = '' } = {}) => {
+  const fetchCatalogPage = useCallback(async ({ cursor = null, replace = false, search = '', force = false } = {}) => {
     if (!token) {
       setAdminTracks([]);
       setNextCursor(null);
@@ -94,6 +142,19 @@ function ManageSongs({
       setFilteredTotal(0);
       setHasLoaded(false);
       return;
+    }
+
+    if (replace && !cursor && !force) {
+      const cached = readManageSongsCache(token, search);
+      if (cached) {
+        setAdminTracks(cached.tracks);
+        setNextCursor(cached.nextCursor);
+        setCatalogTotal(cached.total);
+        setFilteredTotal(cached.filteredTotal);
+        setHasLoaded(true);
+        setCatalogError('');
+        return;
+      }
     }
 
     if (!replace && loadingMoreRef.current) {
@@ -132,13 +193,21 @@ function ManageSongs({
       const nextFiltered = Number.isFinite(Number(data?.filteredTotal))
         ? Number(data.filteredTotal)
         : nextTotal;
+      const resolvedCursor = data?.nextCursor || null;
 
-      setAdminTracks((current) =>
-        replace
+      setAdminTracks((current) => {
+        const merged = replace
           ? page
-          : [...current, ...page.filter((track) => !current.some((item) => item.id === track.id))],
-      );
-      setNextCursor(data?.nextCursor || null);
+          : [...current, ...page.filter((track) => !current.some((item) => item.id === track.id))];
+        writeManageSongsCache(token, search, {
+          tracks: merged,
+          nextCursor: resolvedCursor,
+          total: nextTotal,
+          filteredTotal: nextFiltered,
+        });
+        return merged;
+      });
+      setNextCursor(resolvedCursor);
       setCatalogTotal(nextTotal);
       setFilteredTotal(nextFiltered);
       setHasLoaded(true);
@@ -179,6 +248,7 @@ function ManageSongs({
       await adminSongsApi.updateRendition(token, track.id, rendition.id, action);
 
       const status = action === 'cancel' ? 'CANCELLED' : 'PENDING';
+      invalidateManageSongsCache(token);
       setAdminTracks((current) => current.map((item) => item.id !== track.id
         ? item
         : {
@@ -277,6 +347,7 @@ function ManageSongs({
       onTracksChange?.((current) =>
         current.filter((item) => item.id !== track.id),
       );
+      invalidateManageSongsCache(token);
       setAdminTracks((current) => current.filter((item) => item.id !== track.id));
       setCatalogTotal((current) => Math.max(0, current - 1));
       setFilteredTotal((current) => Math.max(0, current - 1));
@@ -301,7 +372,8 @@ function ManageSongs({
 
   function backToLibrary() {
     setSelectedId(null);
-    fetchCatalogPage({ cursor: null, replace: true, search: debouncedQuery });
+    invalidateManageSongsCache(token);
+    fetchCatalogPage({ cursor: null, replace: true, search: debouncedQuery, force: true });
     onRefresh?.();
   }
 
@@ -357,6 +429,20 @@ function ManageSongs({
               aria-label="Search songs"
             />
           </div>
+
+          <button
+            type="button"
+            className="songs-refresh-btn"
+            onClick={() => {
+              invalidateManageSongsCache(token);
+              fetchCatalogPage({ cursor: null, replace: true, search: debouncedQuery, force: true });
+            }}
+            disabled={catalogLoading}
+            aria-label="Refresh song catalog"
+            title="Refresh catalog"
+          >
+            <RotateCw size={16} className={catalogLoading ? 'songs-refresh-spin' : ''} aria-hidden="true" />
+          </button>
         </div>
       </div>
 
@@ -367,10 +453,17 @@ function ManageSongs({
       ) : null}
 
       {!hasLoaded && catalogLoading ? (
-        <div className="library-empty manage-songs-loading" role="status">
-          <span className="songs-loader" aria-hidden="true" />
-          <h3>Loading catalog…</h3>
-          <p>Fetching all songs from the server.</p>
+        <div className="songs-library-grid manage-songs-skeleton-grid" role="status" aria-label="Loading catalog">
+          {Array.from({ length: 8 }, (_, idx) => (
+            <article key={idx} className="song-library-card song-skeleton-card" aria-hidden="true">
+              <div className="song-library-cover song-skeleton-shimmer" />
+              <div className="song-library-info">
+                <div className="song-skeleton-line is-title song-skeleton-shimmer" />
+                <div className="song-skeleton-line is-artist song-skeleton-shimmer" />
+                <div className="song-skeleton-line is-meta song-skeleton-shimmer" />
+              </div>
+            </article>
+          ))}
         </div>
       ) : adminTracks.length === 0 ? (
         <div className="library-empty">

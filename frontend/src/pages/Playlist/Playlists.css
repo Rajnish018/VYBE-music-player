@@ -186,7 +186,7 @@
 
 .playlist-card:hover {
 
-    background: rgba(255, 255, 255, .045);
+    background: var(--surface-soft);
 
 }
 
@@ -218,7 +218,22 @@
 
 }
 
-.playlist-cover-grid>.playlist-cover {
+.playlist-cover-grid.playlist-cover-grid-single {
+
+    display: block;
+
+}
+
+.playlist-cover-grid.playlist-cover-grid-empty {
+
+    display: grid;
+
+    place-items: center;
+
+}
+
+.playlist-cover-grid>.playlist-cover,
+.playlist-cover-grid>.playlist-cover-single {
 
     width: 100%;
 
@@ -1566,9 +1581,9 @@
 
     transform: translateY(-3px);
 
-    border-color: rgba(224, 179, 84, .3);
+    border-color: var(--accent);
 
-    background: rgba(255, 255, 255, .045);
+    background: var(--surface-strong);
 
 }
 

@@ -641,6 +641,7 @@ router.post(
       videoId,
       expiresIn: 600,
       preferEmbed: isYoutubeEmbedPreferred(videoId),
+      preferEmbedGlobal: isYoutubeEmbedPreferred(),
     });
   },
 );
@@ -685,6 +686,15 @@ router.get('/youtube/audio', async (req: Request, res: ExpressResponse) => {
       return res.status(401).json({
         error: 'Playback authorization is required.',
         code: 'UNAUTHORIZED_PLAYBACK',
+      });
+    }
+
+    if (isYoutubeEmbedPreferred(videoId)) {
+      return res.status(422).json({
+        error: 'YOUTUBE_BOT_CHECK',
+        code: 'YOUTUBE_BOT_CHECK',
+        preferEmbed: true,
+        preferEmbedGlobal: isYoutubeEmbedPreferred(),
       });
     }
 

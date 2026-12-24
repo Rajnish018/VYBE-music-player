@@ -23,6 +23,7 @@ import {
   parseGeneratedHlsPlaylist,
 } from './renditionHlsService';
 import { getStorageAdapter } from './storage';
+import { invalidateHlsAvailabilityCache } from './hlsAvailabilityCache';
 
 const PROFILE_BITRATES: Record<AudioRenditionProfile, number> = {
   [AudioRenditionProfile.LOW]: 64,
@@ -1030,6 +1031,7 @@ async function processJob(job: RenditionJob): Promise<void> {
         },
       });
     });
+    invalidateHlsAvailabilityCache();
     metricOutcome = RenditionWorkerOutcome.SUCCEEDED;
 
     console.info('[RENDITION_WORKER] Job attempt completed.', {

@@ -91,6 +91,14 @@ function PlaylistCoverGrid({ playlist, token }) {
     );
   }
 
+  if (tracks.length < 4) {
+    return (
+      <div className="playlist-cover-grid playlist-cover-grid-single">
+        <PlaylistCover track={tracks[0]} token={token} className="playlist-cover-single" />
+      </div>
+    );
+  }
+
   return (
     <div className="playlist-cover-grid">
       {tracks.map((track, index) => (
